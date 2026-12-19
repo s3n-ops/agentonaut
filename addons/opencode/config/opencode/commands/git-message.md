@@ -19,7 +19,7 @@ Read-only git commands only. Never run `git add`, `git commit`, or `git push`.
 - **Imperative mood:** "Make lock acquisition atomic", not "Makes" or "Made".
 - **No type or topic prefix:** no `feat:`, `fix:`, `refactor:`, and no colon-separated prefix of any kind. Plain sentences only.
 - **No emojis and no colons.**
-- **Human-sounding:** it should read as if a person wrote it, not a tool.
+- **Plain language:** write for the people who read the history: clear, specific wording without filler or generated-sounding phrases.
 - **Short:** one line preferred, at most three. Add lines only when the subject cannot carry the change: the subject line, a blank line, then one or two short lines of plain text. No bullet points.
 - **No AI signature:** never mention AI agents or tools, and never add a `Co-Authored-By` trailer.
 
