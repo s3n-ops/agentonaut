@@ -383,7 +383,7 @@ Commands are available as slash commands inside an agent session.
 | `/nu <expression>` | yes | yes | yes | Execute a Nushell expression via mcp-nushell |
 | `/container` | yes | yes | yes | Inform the agent about its container environment and how to troubleshoot issues |
 | `/aistyle` | yes | yes | yes | Enforce an authentic, technical communication style |
-| `/code-quality` | yes | yes | yes | Review code for idiom, correctness, consistency, testability, justifiability, and code volume |
+| `/code-quality` | yes | yes | yes | Review code for correctness and for whether a change makes it easier or harder to understand and change |
 | `/markdown` | yes | yes | yes | Convert text into portable Markdown for README files and repository docs |
 | `/obsidian` | yes | yes | yes | Convert text into a structured Obsidian note with frontmatter and tags |
 
