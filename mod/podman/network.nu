@@ -5,13 +5,19 @@ export def exists [
     network_name: string  # Network name
 ]: any -> bool {
     let result = (^podman network exists $network_name | complete)
-    ($result.exit_code == 0)
+    if $result.exit_code == 0 {
+        true
+    } else if $result.exit_code == 1 {
+        false
+    } else {
+        error make {msg: $"Failed to check network ($network_name): ($result.stderr | str trim)"}
+    }
 }
 
 # Create a bridge network
 export def create [
     network_name: string  # Network name
-]: any -> int {
+]: any -> nothing {
     log info $"Creating Podman bridge network: ($network_name)"
 
     let result = (
@@ -21,7 +27,6 @@ export def create [
 
     if $result.exit_code == 0 {
         log info $"Network created: ($network_name)"
-        return 0
     } else {
         error make {
             msg: $"Failed to create network: ($network_name)"

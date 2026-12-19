@@ -5,21 +5,11 @@
 # instead of the built-in, causing infinite recursion in any function that calls
 # `help <cmd>` internally. Two-word names like "help modify" or "help general" are safe.
 
-const SCRIPT_MODULE_VERSION = "0.8.22"
+use cfg
+
+const SCRIPT_MODULE_VERSION = "0.8.24"
 const HIDDEN_NAMESPACES = ["test"]
 const MAIN_CMD = "main"
-
-# Shortens a text to the specified number of characters and removes line breaks.
-# Ellipsis are appended if text has been omitted.
-export def "shorten text" [text: string, max_length: int = 96]: any -> string {
-    let text_length = ($text | str length)
-    let text_concat = ($text | str replace --all --regex '\n' ' ')
-    if $text_length <= $max_length {
-        $text_concat
-    } else {
-        $"($text_concat | str substring 0..<($max_length - 4) | str trim --right) ..."
-    }
-}
 
 # Cleans a description by taking only the first line and removing example tags.
 export def "clean description" []: string -> string {
@@ -168,16 +158,6 @@ export def "help namespace" [namespace: string, app_name: string]: nothing -> no
 }
 
 
-# Require the current process to run with elevated privileges.
-export def "require admin" []: any -> nothing {
-    if (not (is-admin)) {
-        error make {
-            msg: "This command requires elevated privileges."
-            label: {text: "called here", span: (metadata $in).span}
-        }
-    }
-}
-
 # Helper: Set value at nested path in record (recursively)
 export def "set-nested-path" [record: record, path_parts: list<any>, value: any]: any -> any {
     if ($path_parts | is-empty) {
@@ -200,7 +180,7 @@ export def "set-nested-path" [record: record, path_parts: list<any>, value: any]
 # Allow environment variable to override configuration value
 # Usage: env override "myapp" "section.key"
 # Looks for: MYAPP_SECTION_KEY in environment
-# Updates: $env.myapp.section.key
+# Updates: $env.myapp.cfg.<section>.<key> and rebuilds $env.myapp.cfg_idx
 export def --env "env override" [app_name: string, config_path: string]: any -> nothing {
     let app_name_upper = ($app_name | str uppercase)
     let config_path_upper = ($config_path | str uppercase | str replace --all "." "_")
@@ -210,9 +190,17 @@ export def --env "env override" [app_name: string, config_path: string]: any -> 
 
     let env_value = ($env | get --optional $env_var_name)
     let app_namespace = ($app_name | str lowercase)
-    let current_config = ($env | get --optional $app_namespace | default {})
-    let path_parts = ($config_path | split row '.')
-    let updated_config = (set-nested-path $current_config $path_parts $env_value)
+    let current_app = ($env | get --optional $app_namespace | default {})
+    let current_cfg = ($current_app | get --optional cfg | default {})
+    let path_parts = ($config_path | split row ".")
+    let updated_cfg = (set-nested-path $current_cfg $path_parts $env_value)
+    let updated_idx = (cfg unfold $updated_cfg)
 
-    {($app_namespace): $updated_config} | load-env
+    {
+        ($app_namespace): (
+            $current_app
+            | upsert cfg $updated_cfg
+            | upsert cfg_idx $updated_idx
+        )
+    } | load-env
 }

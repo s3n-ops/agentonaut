@@ -139,17 +139,19 @@ def "main bcompare" [
     let project_root = (pwd)
     
     # Find newest nu-lint directory in /tmp
-    let latest_temp = (
-        ls --du /tmp/nu-lint-* 
-        | sort-by modified --reverse 
-        | first 
-        | get name
-    )
+    let temp_dirs = (glob "/tmp/nu-lint-*" --no-file)
 
-    if ($latest_temp | is-empty) {
+    if ($temp_dirs | is-empty) {
         print --stderr $"(ansi red)Error:(ansi reset) No temporary lint directories found in /tmp."
         return
     }
+
+    let latest_temp = (
+        ls --directory ...$temp_dirs
+        | sort-by modified --reverse
+        | first
+        | get name
+    )
 
     let target_path = ($latest_temp | path join $mode)
     
@@ -162,16 +164,17 @@ def "main bcompare" [
 
     # Comparing root directories directly is most efficient for bcompare
     # It will show 'bin' and 'mod' aligned, and others as left-only.
-    run_bcompare $project_root $target_path
+    run-bcompare $project_root $target_path
 }
 
 # Helper to execute bcompare (handles container limitation)
-def run_bcompare [left: string, right: string] {
+def run-bcompare [left: string, right: string] {
     if (which bcompare | is-empty) {
-        error make {msg: $"(ansi yellow)Warning:(ansi reset) 'bcompare' not found in container."}
-        print $"To compare manually on the host, run:"
-        print $"bcompare \"($left)\" \"($right)\""
+        error make {
+            msg: "'bcompare' not found in container."
+            help: $"To compare manually on the host, run:\nbcompare \"($left)\" \"($right)\""
+        }
     } else {
-        bcompare $left $right
+        ^bcompare $left $right
     }
 }

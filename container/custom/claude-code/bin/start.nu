@@ -1,7 +1,5 @@
 #!/usr/bin/env nu
 
-use std log
-
 const LOG_FILE = "~/.claude/start.log"
 
 #

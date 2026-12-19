@@ -15,29 +15,6 @@ def "main tns-leaf" [] {}
 def "main tns-single sub-a" [] {}
 
 @test
-def "shorten text returns short string unchanged" [] {
-    assert equal (script shorten text "hello" 20) "hello"
-}
-
-@test
-def "shorten text truncates to max length" [] {
-    let long = (1..100 | each { "a" } | str join)
-    let result = (script shorten text $long 20)
-    assert equal ($result | str length) 20
-}
-
-@test
-def "shorten text appends ellipsis when truncated" [] {
-    let long = (1..100 | each { "a" } | str join)
-    assert (script shorten text $long 20 | str ends-with "...")
-}
-
-@test
-def "shorten text replaces newlines" [] {
-    assert equal (script shorten text "line1\nline2" 20) "line1 line2"
-}
-
-@test
 def "clean description returns first line only" [] {
     assert equal ("First line\nSecond line" | script clean description) "First line"
 }
@@ -87,14 +64,28 @@ def "set-nested-path preserves sibling keys" [] {
 }
 
 @test
-def "env override sets config value when env var is present" [] {
+def "env override sets cfg and cfg_idx values while preserving siblings" [] {
     let result = (
-        with-env {TESTAPP_SECTION_KEY: "injected"} {
+        with-env {
+            TESTAPP_SECTION_KEY: "injected"
+            testapp: {
+                cfg: {section: {key: "original" other: "keep"}}
+                cfg_idx: {"section.key": "original" "section.other": "keep"}
+            }
+        } {
             script env override "testapp" "section.key"
-            $env.testapp.section.key
+            {
+                cfg_val: $env.testapp.cfg.section.key
+                cfg_sibling: $env.testapp.cfg.section.other
+                idx_val: $env.testapp.cfg_idx."section.key"
+                idx_sibling: $env.testapp.cfg_idx."section.other"
+            }
         }
     )
-    assert equal $result "injected"
+    assert equal $result.cfg_val "injected"
+    assert equal $result.cfg_sibling "keep"
+    assert equal $result.idx_val "injected"
+    assert equal $result.idx_sibling "keep"
 }
 
 @test

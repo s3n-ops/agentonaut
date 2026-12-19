@@ -5,7 +5,7 @@
 #
 # Usage:
 #   nu bin/run-tests.nu
-#   nu bin/run-tests.nu --matcher sanitize
+#   nu bin/run-tests.nu --match-tests sanitize
 #   nu bin/run-tests.nu --fail
 
 def main [
