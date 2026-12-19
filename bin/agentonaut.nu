@@ -11,7 +11,7 @@ use git
 use version
 use mcp
 
-const AGENTONAUT_VERSION = "0.39.19"
+const AGENTONAUT_VERSION = "0.39.24"
 
 # Initialize configuration (singleton - loads once)
 cfg init "agentonaut"
@@ -20,8 +20,8 @@ cfg init "agentonaut"
 # Examples:
 #   AGENTONAUT_CHAT_BASE_PATH=~/MyChat agentonaut chat
 #   AGENTONAUT_PODMAN_NETWORK=my-net agentonaut container ps
-# script-env-var "agentonaut" "chat.base_path"
-# script-env-var "agentonaut" "agentonaut.podman.network"
+# script env override "agentonaut" "chat.base_path"
+# script env override "agentonaut" "agentonaut.podman.network"
 
 # List active pods and containers for a quick overview
 def "main container ps" []: nothing -> nothing {
@@ -63,7 +63,7 @@ def "main pod ps" []: nothing -> string {
     log info "Podman pods:"
     let result = (podman pod ps)
     if ($result | is-empty) {
-        log warning "No pods found or failed to list pods."
+        log warning "No pods found."
         return ""
     }
     $result
@@ -74,7 +74,7 @@ def "main pod ps" []: nothing -> string {
 def "main pod stop" [
     pod_name: string  # Pod name
 ]: nothing -> nothing {
-    podman pod stop $pod_name | ignore
+    podman pod stop $pod_name
 }
 
 # Remove a pod (stops and removes all containers first)
@@ -85,15 +85,17 @@ def "main pod rm" [
     log info $"Removing pod: ($pod_name)"
 
     # Stop the pod first (stops all containers in it)
-    let stop_result = (podman pod stop $pod_name)
-    if $stop_result != 0 {
-        log warning $"Failed to stop pod: ($pod_name)"
+    try {
+        podman pod stop $pod_name
+    } catch {|err|
+        log warning $err.msg
     }
 
     # Remove the pod
-    let rm_result = (podman pod rm $pod_name)
-    if $rm_result != 0 {
-        log error $"Failed to remove pod: ($pod_name)"
+    try {
+        podman pod rm $pod_name
+    } catch {|err|
+        log error $err.msg
     }
 }
 
@@ -125,16 +127,43 @@ def "main git download" [
         error make { msg: $"Profile not found or not upstream: ($profile_name)" }
     }
 
-    let repo_dir = if $profile.containerfile =~ "/" {
-        $profile.containerfile | path dirname
-    } else {
-        "."
-    }
+    let repo_dir = (git repo-dir $profile.containerfile)
 
     let repo_branch = ($profile.repo_branch? | default "main")
 
     let local_path = ($env.agentonaut.cfg.root_path | path join $profile.local_dir)
     git download dir $profile.repo $repo_dir $repo_branch $local_path
+}
+
+# Filter container profiles by field/value, printing available options if omitted
+def select-profiles-by [
+    profiles: list<record>
+    usage_cmd: string
+    field?: string
+    value?: string
+]: nothing -> list<record> {
+    if ($field | is-empty) {
+        [
+            ""
+            ($profiles | select id origin | sort-by origin | table)
+            $"Run: ($usage_cmd) <field> <value>"
+        ] | print --raw
+        return []
+    }
+
+    if ($value | is-empty) {
+        let values = ($profiles | get --optional $field | compact | uniq | sort)
+        print $"Available values for ($field): ($values | str join ', ')"
+        return []
+    }
+
+    let matched = (profile query $field $value $profiles)
+    if ($matched | is-empty) {
+        log warning $"No container profiles found where ($field) = ($value)"
+        return []
+    }
+
+    $matched
 }
 
 # Download container profiles filtered by field
@@ -145,29 +174,17 @@ def "main git download by" [
     value?: string    # Filter value (e.g., "upstream")
 ]: nothing -> nothing {
     let container_profiles = ($env.agentonaut.cfg.profile | profile list-by-type "container")
-
-    if ($field | is-empty) {
-        [
-            ""
-            ($container_profiles | select id origin | sort-by origin | table)
-            "Run: agentonaut git download by <field> <value>"
-        ] | print --raw
-        return
-    }
-
-    if ($value | is-empty) {
-        let values = ($container_profiles | get --optional $field | compact | uniq | sort)
-        print $"Available values for ($field): ($values | str join ', ')"
+    let selected = (select-profiles-by $container_profiles "agentonaut git download by" $field $value)
+    if ($selected | is-empty) {
         return
     }
 
     log info $"Downloading container profiles where ($field) = ($value)..."
 
-    let selected = (profile query $field $value $container_profiles)
     let profiles = ($selected | where ($it | get --optional repo | default "") != "")
 
     if ($profiles | is-empty) {
-        log warning $"No container profiles found where ($field) = ($value)"
+        log warning $"No container profiles with repo found where ($field) = ($value)"
         return
     }
 
@@ -176,11 +193,7 @@ def "main git download by" [
     $profiles | each {|p|
         log info $"Downloading: ($p.id)"
 
-        let repo_dir = if $p.containerfile =~ "/" {
-            $p.containerfile | path dirname
-        } else {
-            "."
-        }
+        let repo_dir = (git repo-dir $p.containerfile)
 
         let repo_branch = $p.repo_branch? | default "main"
 
@@ -374,7 +387,7 @@ def "main docs index all" []: nothing -> nothing {
         | where {|d| ($d.library_name? | is-not-empty) and ($d.mcp_url? | is-not-empty)}
         | where {|d|
             let target_dir = ($d.target_dir? | default "")
-            ($target_dir | is-not-empty) and ($docs_base | path join $target_dir | path exists)
+            ($target_dir | is-empty) or ($docs_base | path join $target_dir | path exists)
         }
     )
 
@@ -537,22 +550,53 @@ def "main image build" [
 
     # --no-cache reruns every step, so RUN steps that resolve "latest" at
     # build time fetch the current release instead of reusing an old layer
-    let build_result = (
-        podman build containerfile
-            $image_tag
-            $containerfile
-            $context
-            --base-image-override $base_image_override
-            --build-args $build_args
-            --no-cache
-    )
+    try {
+        (
+            podman build containerfile
+                $image_tag
+                $containerfile
+                $context
+                $env.agentonaut.cfg.root_path
+                --base-image-override $base_image_override
+                --build-args $build_args
+                --no-cache
+        )
 
-    if $build_result == 0 {
         log info "Cleaning up after build..."
         main image cleanup dangling
+        0
+    } catch {|err|
+        log error $err.msg
+        1
+    }
+}
+
+# Sort container profiles so dependencies are built before dependents
+def sort-build-order [profiles: list<record>]: nothing -> list<string> {
+    let known_ids = ($profiles | get id)
+    mut remaining = $profiles
+    mut ordered = []
+
+    while ($remaining | is-not-empty) {
+        let ready = (
+            $remaining
+            | where {|p|
+                let deps = ($p | get --optional depends_on | default [] | where {|d| $d in $known_ids})
+                $deps | all {|d| $d in $ordered}
+            }
+        )
+
+        if ($ready | is-empty) {
+            let cycle_ids = ($remaining | get id | str join ", ")
+            error make {msg: $"Circular dependency detected in container profiles: ($cycle_ids)"}
+        }
+
+        let ready_ids = ($ready | get id)
+        $ordered = ($ordered | append $ready_ids)
+        $remaining = ($remaining | where {|p| $p.id not-in $ready_ids})
     }
 
-    $build_result
+    $ordered
 }
 
 # Update upstream sources and rebuild all container images without cache,
@@ -571,8 +615,8 @@ def "main image build all" []: nothing -> nothing {
 
     log info $"Found ($profiles | length) container profiles"
 
-    $profiles | each {|profile|
-        main image build $profile.id --no-deps
+    for id in (sort-build-order $profiles) {
+        main image build $id --no-deps
     }
 
     log info "All profiles built"
@@ -586,31 +630,12 @@ def "main image build by" [
     value?: string             # Filter value (e.g., "upstream", "local")
 ]: nothing -> nothing {
     let container_profiles = ($env.agentonaut.cfg.profile | profile list-by-type "container")
-
-    if ($field | is-empty) {
-        [
-            ""
-            ($container_profiles | select id origin | sort-by origin | table)
-            "Run: agentonaut image build by <field> <value>"
-        ] | print --raw
-        return
-    }
-
-    if ($value | is-empty) {
-        let values = ($container_profiles | get --optional $field | compact | uniq | sort)
-        print $"Available values for ($field): ($values | str join ', ')"
+    let profiles = (select-profiles-by $container_profiles "agentonaut image build by" $field $value)
+    if ($profiles | is-empty) {
         return
     }
 
     log info $"Building container profiles where ($field) = ($value)..."
-
-    let profiles = (profile query $field $value $container_profiles)
-
-    if ($profiles | is-empty) {
-        log warning $"No container profiles found where ($field) = ($value)"
-        return
-    }
-
     log info $"Found ($profiles | length) profiles"
 
     $profiles | each {|p|
@@ -630,13 +655,8 @@ def "main image remove" [
 ]: nothing -> nothing {
 
     if ($profile_name | is-empty) {
-        log info "Available container profiles:"
-        let all_containers = ($env.agentonaut.cfg.profile | profile list-by-type "container")
-        [
-            ""
-            ($all_containers | select id description | table)
-            "Run: agentonaut image remove <profile_name>"
-        ] | print --raw
+        $env.agentonaut.cfg.profile
+        | profile print-container-profiles --hint "Run: agentonaut image remove <profile_name>"
         return
     }
 
@@ -712,31 +732,12 @@ def "main image remove by" [
     --force(-f)         # Force remove even if image is in use
 ]: nothing -> nothing {
     let container_profiles = ($env.agentonaut.cfg.profile | profile list-by-type "container")
-
-    if ($field | is-empty) {
-        [
-            ""
-            ($container_profiles | select id origin | sort-by origin | table)
-            "Run: agentonaut image remove by <field> <value>"
-        ] | print --raw
-        return
-    }
-
-    if ($value | is-empty) {
-        let values = ($container_profiles | get --optional $field | compact | uniq | sort)
-        print $"Available values for ($field): ($values | str join ', ')"
+    let profiles = (select-profiles-by $container_profiles "agentonaut image remove by" $field $value)
+    if ($profiles | is-empty) {
         return
     }
 
     log info $"Removing container images where ($field) = ($value)..."
-
-    let profiles = (profile query $field $value $container_profiles)
-
-    if ($profiles | is-empty) {
-        log warning $"No container profiles found where ($field) = ($value)"
-        return
-    }
-
     log info $"Found ($profiles | length) profiles to remove"
 
     $profiles | each {|p|
@@ -776,6 +777,7 @@ def "main image cleanup dangling" [
         | each {|tag|
             $tag | parse "{first}:{_}" | get first
         }
+        | flatten
         | uniq
     )
 
@@ -796,7 +798,7 @@ def "main image cleanup dangling" [
     let dangling_images = (
         $all_images
         | where dangling == "true"
-        | where repo in $defined_repos or repo == "<none>"
+        | where repo in $defined_repos
     )
 
     if ($dangling_images | is-empty) {
@@ -954,7 +956,7 @@ def "shared-pod ensure" [
     # "exists" is also true for a stopped pod, so check the actual state:
     # a stopped shared pod must be restarted, otherwise the agent registers
     # MCP URLs that resolve to a pod serving nothing.
-    if (^podman pod exists $pod_name | complete).exit_code == 0 {
+    if (podman pod exists $pod_name) {
         let state = (
             ^podman pod inspect $pod_name --format "{{.State}}" | complete
         )
@@ -1042,6 +1044,8 @@ def "main agent setup" [
         return
     }
 
+    mut skipped = 0
+
     for file_path in $addon_files {
         let relative = ($file_path | path relative-to $addons_path)
         let target_path = ($data_path | path join $relative)
@@ -1054,6 +1058,7 @@ def "main agent setup" [
         let display_path = ($target_path | str replace $env.HOME "~")
 
         if ($target_path | path exists) and (not $overwrite) {
+            $skipped += 1
             log info $"Skipped \(already exists\): ($display_path)"
         } else {
             cp $file_path $target_path
@@ -1061,21 +1066,66 @@ def "main agent setup" [
         }
     }
 
-    let skipped = (
-        $addon_files
-        | where { |f|
-            let t = ($data_path | path join ($f | path relative-to $addons_path))
-            ($t | path exists) and (not $overwrite)
-        }
-    )
-
-    if ($skipped | is-not-empty) {
-        log info $"($skipped | length) file\(s\) skipped. Use --overwrite to replace existing files."
+    if $skipped > 0 {
+        log info $"($skipped) file\(s\) skipped. Use --overwrite to replace existing files."
     }
 
     log info "Done."
 }
 
+
+# Normalize --add-workspace value from string/NUON or list into a list
+def parse-add-workspace [raw: any]: nothing -> list<any> {
+    if ($raw | describe | str starts-with "string") {
+        if ($raw | is-empty) { [] } else {
+            try {
+                let parsed = ($raw | from nuon)
+                if ($parsed | describe | str starts-with "list") { $parsed } else { [$raw] }
+            } catch { [$raw] }
+        }
+    } else {
+        $raw
+    }
+}
+
+# Expand and validate additional workspace directories for container mounting
+def resolve-additional-workspaces [dirs: list<any>]: nothing -> list<record> {
+    $dirs | each {|dir|
+        let expanded = ($dir | path expand)
+        if not ($expanded | path exists) {
+            error make {msg: $"Additional workspace does not exist: ($dir)"}
+        }
+        {
+            host_path: $expanded
+            container_path: $"/workspace/($expanded | util sanitize path)"
+        }
+    }
+}
+
+# Build MCP template records from configured MCP and container profiles
+def resolve-mcps-data [profiles: record, mcp_ids: list<string>]: nothing -> list<record> {
+    $mcp_ids | each {|mcp_id|
+        let mcp_data = ($profiles | profile get-nested "mcp" $mcp_id)
+        let container_id = ($mcp_data | get --optional container)
+        let container_data = if ($container_id | is-not-empty) {
+            let container_profile = ($profiles | profile get-nested "container" $container_id)
+            {
+                args: ($container_profile | get --optional container_args | default [])
+                container_name: ($container_profile | get --optional container_name | default $container_id)
+            }
+        } else {
+            {args: [], container_name: $mcp_id}
+        }
+
+        $mcp_data
+        | merge {
+            local_id: $mcp_id
+            container_name: $container_data.container_name
+            args: $container_data.args
+            shared: ($mcp_data | get --optional shared | default false)
+        }
+    }
+}
 
 # Start an AI agent container with the given directory mounted as workspace
 @example "agentonaut launch ~/my-project --agent <agent>" { agentonaut launch ~/my-project --agent <agent> }
@@ -1094,16 +1144,7 @@ def "main launch" [
     --prompt(-p): string = ""           # Prompt to execute (non-interactive mode)
 ]: nothing -> nothing {
 
-    let add_workspace = if ($add_workspace | describe | str starts-with "string") {
-        if ($add_workspace | is-empty) { [] } else {
-            try {
-                let parsed = ($add_workspace | from nuon)
-                if ($parsed | describe | str starts-with "list") { $parsed } else { [$add_workspace] }
-            } catch { [$add_workspace] }
-        }
-    } else {
-        $add_workspace
-    }
+    let add_workspace = (parse-add-workspace $add_workspace)
 
     let agent = if ($agent | is-empty) {
         $env.agentonaut.cfg.agentonaut.default_agent
@@ -1176,19 +1217,7 @@ def "main launch" [
     }
 
     # Validate and process additional workspaces
-    let additional_workspaces = (
-        $add_workspace
-        | each {|dir|
-            let expanded = ($dir | path expand)
-            if not ($expanded | path exists) {
-                error make {msg: $"Additional workspace does not exist: ($dir)"}
-            }
-            {
-                host_path: $expanded
-                container_path: $"/workspace/($expanded | util sanitize path)"
-            }
-        }
-    )
+    let additional_workspaces = (resolve-additional-workspaces $add_workspace)
 
     # Determine kube profile ID
     let profile_id = if ($profile | is-empty) {
@@ -1219,47 +1248,7 @@ def "main launch" [
     }
 
     # Build MCP data for template
-    let mcps_data = (
-        $kube_profile.mcp_profiles
-        | each {|mcp_id|
-            let mcp_local_id = $mcp_id
-
-            # Extract MCP profile data from config
-            let mcp_data = (
-                ($env.agentonaut.cfg.profile | profile get-nested "mcp" $mcp_id)
-            )
-
-            # Fetch container profile for args and container_name
-            let container_id = ($mcp_data | get --optional container)
-            let container_data = if ($container_id | is-not-empty) {
-                let container_profile = (
-                    ($env.agentonaut.cfg.profile | profile get-nested "container" $container_id)
-                )
-                {
-                    args: (
-                        $container_profile
-                        | get --optional container_args
-                        | default []
-                    )
-                    container_name: (
-                        $container_profile
-                        | get --optional container_name
-                        | default $container_id
-                    )
-                }
-            } else {
-                {args: [], container_name: $mcp_local_id}
-            }
-
-            $mcp_data
-            | merge {
-                local_id: $mcp_local_id
-                container_name: $container_data.container_name
-                args: $container_data.args
-                shared: ($mcp_data | get --optional shared | default false)
-            }
-        }
-    )
+    let mcps_data = (resolve-mcps-data $env.agentonaut.cfg.profile $kube_profile.mcp_profiles)
 
     # Shared MCPs live in the long-lived shared pod, local ones are rendered as
     # sidecars into this agent's pod. Both stay in the list handed to the agent
@@ -1325,16 +1314,23 @@ def "main launch" [
 
     log info "Pod started, setting up MCPs..."
 
-    # Register MCPs in container from config
-    mcp register $cfg_data
+    let session_err = (
+        try {
+            # Register MCPs in container from config
+            mcp register $cfg_data
 
-    log info "Attaching to container..."
+            log info "Attaching to container..."
 
-    # Build full container name: pod_name-container_name (deterministic)
-    let full_container_name = $"($pod_name)-($container_name)"
+            # Build full container name: pod_name-container_name (deterministic)
+            let full_container_name = $"($pod_name)-($container_name)"
 
-    # Attach to container
-    podman run attach $full_container_name
+            # Attach to container
+            podman run attach $full_container_name
+            null
+        } catch {|err|
+            $err
+        }
+    )
 
     # Cleanup after session ends. Only this agent's pod is removed; other agent
     # pods and the shared MCP pod keep running.
@@ -1344,8 +1340,12 @@ def "main launch" [
         podman pod stop $pod_name
         podman pod rm $pod_name
         log info $"Pod removed: ($pod_name)"
-    } catch {
-        log warning $"Could not remove pod ($pod_name) - may already be stopped"
+    } catch {|err|
+        log warning $"Could not remove pod ($pod_name): ($err.msg)"
+    }
+
+    if ($session_err != null) {
+        error make {msg: $session_err.msg}
     }
 
 }
@@ -1369,18 +1369,28 @@ def "main chat" [
         $agent
     }
 
+    # Allow AGENTONAUT_CHAT_BASE_PATH to override chat directory
+    script env override "agentonaut" "chat.base_path"
+
     # Get agent profile and create chat directory
     let agent_profile = ($env.agentonaut.cfg.profile | profile get-nested "agent" $agent)
     let agent_profile_expanded = (
         $env.agentonaut.cfg_idx
         | cfg extract nested "profile.agent" $agent_profile.id
     )
-    let chat_base = $agent_profile_expanded.chat_base_path
+    let chat_base = (
+        $env.agentonaut.cfg.chat?.base_path?
+        | default $agent_profile_expanded.chat_base_path
+    )
     let today = (date now | format date "%Y-%m-%d")
     let chat_dir = ($chat_base | path join $today)
 
     if not ($chat_dir | path exists) {
-        try { mkdir $chat_dir }
+        try {
+            mkdir $chat_dir
+        } catch {|err|
+            error make {msg: $"Failed to create chat directory ($chat_dir): ($err.msg)"}
+        }
         log info $"Created chat directory: ($chat_dir)"
     }
 
@@ -1423,18 +1433,18 @@ def "main abort" [
 
     log info $"Stopping pod ($pod_name)..."
 
-    let stop_result = (^podman pod stop $pod_name | complete)
-    if $stop_result.exit_code != 0 {
-        log warning $"Could not stop pod ($pod_name): ($stop_result.stderr | str trim)"
-    } else {
+    try {
+        podman pod stop $pod_name
         log info "Pod stopped."
+    } catch {|err|
+        log warning $err.msg
     }
 
-    let rm_result = (^podman pod rm $pod_name | complete)
-    if $rm_result.exit_code != 0 {
-        log warning $"Could not remove pod ($pod_name): ($rm_result.stderr | str trim)"
-    } else {
+    try {
+        podman pod rm $pod_name
         log info "Pod removed."
+    } catch {|err|
+        log warning $err.msg
     }
 }
 
@@ -1450,16 +1460,12 @@ def "main doctor" []: nothing -> nothing {
         $env.XDG_CONFIG_HOME
     }
 
-    # Reconstruct which config file was loaded (mirrors cfg locate search order)
     let config_file_path = if $cfg_loaded {
-        let root_path = $env.agentonaut.cfg.root_path
-        let candidates = [
-            $"($root_path)/conf/config.toml"
-            $"($config_dir_base)/agentonaut/config.toml"
-            $"/etc/agentonaut/config.toml"
-            $"($root_path)/conf/config.skel.toml"
-        ]
-        $candidates | where {|p| $p | path exists} | get --optional 0 | default "(unknown)"
+        try {
+            cfg locate "agentonaut" "config" $env.agentonaut.cfg.root_path
+        } catch {
+            "(unknown)"
+        }
     } else {
         "(not loaded)"
     }
@@ -1500,7 +1506,7 @@ def "main doctor" []: nothing -> nothing {
 
     let network_exists = if $cfg_loaded {
         try {
-            ^podman network ls --format "{{.Name}}" | lines | any {|n| $n == $network_name}
+            podman network exists $network_name
         } catch {
             false
         }
@@ -1659,14 +1665,22 @@ def "main host setup" []: nothing -> nothing {
 
             if not ($agent_config_dir | path exists) {
                 log info $"Creating config directory: ($agent_config_dir)"
-                try { mkdir $agent_config_dir }
+                try {
+                    mkdir $agent_config_dir
+                } catch {|err|
+                    error make {msg: $"Failed to create config directory ($agent_config_dir): ($err.msg)"}
+                }
             } else {
                 log info $"Config directory already exists: ($agent_config_dir)"
             }
 
             if not ($agent_config_path | path exists) {
                 log info $"Creating config file: ($agent_config_path)"
-                try { "{}" | save --force $agent_config_path }
+                try {
+                    "{}" | save --force $agent_config_path
+                } catch {|err|
+                    error make {msg: $"Failed to create config file ($agent_config_path): ($err.msg)"}
+                }
             } else {
                 log info $"Config file already exists: ($agent_config_path)"
             }
@@ -1674,7 +1688,11 @@ def "main host setup" []: nothing -> nothing {
 
         if not ($agent_data_path_host | path exists) {
             log info $"Creating data path: ($agent_data_path_host)"
-            try { mkdir $agent_data_path_host }
+            try {
+                mkdir $agent_data_path_host
+            } catch {|err|
+                error make {msg: $"Failed to create data path ($agent_data_path_host): ($err.msg)"}
+            }
         } else {
             log info $"Data path already exists: ($agent_data_path_host)"
         }
@@ -1683,7 +1701,11 @@ def "main host setup" []: nothing -> nothing {
     # Create workspace directory (legacy compatibility)
     if not ($workspace_dir | path exists) {
         log info $"Creating workspace directory: ($workspace_dir)"
-        try { mkdir $workspace_dir }
+        try {
+            mkdir $workspace_dir
+        } catch {|err|
+            error make {msg: $"Failed to create workspace directory ($workspace_dir): ($err.msg)"}
+        }
     } else {
         log info $"Workspace directory already exists: ($workspace_dir)"
     }
@@ -1693,7 +1715,11 @@ def "main host setup" []: nothing -> nothing {
         let docs_base = ($env.agentonaut.cfg.docs.base_dir | path expand)
         if not ($docs_base | path exists) {
             log info $"Creating offline documentation directory: ($docs_base)"
-            try { mkdir $docs_base }
+            try {
+                mkdir $docs_base
+            } catch {|err|
+                error make {msg: $"Failed to create offline documentation directory ($docs_base): ($err.msg)"}
+            }
         } else {
             log info $"Offline documentation directory already exists: ($docs_base)"
         }

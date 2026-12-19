@@ -1,5 +1,25 @@
 use std/log
-const GIT_MODULE_VERSION = "0.2.6"
+const GIT_MODULE_VERSION = "0.2.8"
+
+# Execute a git command and throw an error on non-zero exit status
+def run-git [
+    args: list<string>
+    context: string
+]: nothing -> nothing {
+    let result = (^git ...$args | complete)
+    if $result.exit_code != 0 {
+        error make {msg: $"($context): ($result.stderr | str trim)"}
+    }
+}
+
+# Extract the repository subdirectory from a containerfile path
+export def "repo-dir" [containerfile: string]: nothing -> string {
+    if $containerfile =~ "/" {
+        $containerfile | path dirname
+    } else {
+        "."
+    }
+}
 
 # Download a GitHub directory using git sparse checkout
 export def "download dir" [
@@ -18,19 +38,14 @@ export def "download dir" [
 
     if ($git_dir | path exists) {
         log info "Repository already exists, updating..."
-        let result = (git -C $target_path fetch --depth=1 origin $repo_branch | complete)
-
-        if $result.exit_code == 0 {
-            git -C $target_path reset --hard FETCH_HEAD | complete
-            log info $"Download complete: ($target_dir)"
-        } else {
-            log error $"Failed to update: ($result.stderr)"
-        }
+        run-git ["-C" $target_path "fetch" "--depth=1" "origin" $repo_branch] $"Failed to update ($target_dir)"
+        run-git ["-C" $target_path "reset" "--hard" "FETCH_HEAD"] $"Failed to reset ($target_dir)"
+        log info $"Download complete: ($target_dir)"
     } else {
         log info "Initializing sparse checkout..."
-        git -C $target_path init | complete
-        git -C $target_path remote add origin $repo_url | complete
-        git -C $target_path config core.sparseCheckout true | complete
+        run-git ["-C" $target_path "init"] $"Failed to initialize git repository in ($target_dir)"
+        run-git ["-C" $target_path "remote" "add" "origin" $repo_url] $"Failed to add remote ($repo_url)"
+        run-git ["-C" $target_path "config" "core.sparseCheckout" "true"] $"Failed to enable sparse checkout in ($target_dir)"
 
         # Configure sparse checkout to only get the specified directory
         let checkout_path = if ($repo_dir == ".") {
@@ -42,13 +57,8 @@ export def "download dir" [
 
         # Pull only the specified directory with minimal history
         log info "Fetching files from repository..."
-        let result = (git -C $target_path pull --depth=1 origin $repo_branch | complete)
-
-        if $result.exit_code == 0 {
-            log info $"Download complete: ($target_dir)"
-        } else {
-            log error $"Failed to download: ($result.stderr)"
-        }
+        run-git ["-C" $target_path "pull" "--depth=1" "origin" $repo_branch] $"Failed to download ($target_dir)"
+        log info $"Download complete: ($target_dir)"
     }
 }
 
@@ -67,17 +77,9 @@ export def "clone repo" [
     if ($git_dir | path exists) {
         log info "Repository already exists, updating..."
 
-        let result = (
-            git -C $target_path fetch origin $branch
-            | complete
-        )
-
-        if $result.exit_code == 0 {
-            git -C $target_path reset --hard $"origin/($branch)" | complete
-            log info $"Update complete: ($target_dir)"
-        } else {
-            log error $"Failed to update: ($result.stderr)"
-        }
+        run-git ["-C" $target_path "fetch" "origin" $branch] $"Failed to update ($target_dir)"
+        run-git ["-C" $target_path "reset" "--hard" $"origin/($branch)"] $"Failed to reset ($target_dir)"
+        log info $"Update complete: ($target_dir)"
     } else {
         log info "Cloning repository..."
         mkdir $target_path
@@ -96,13 +98,8 @@ export def "clone repo" [
             ["clone" "--branch" $branch $repo_url $target_path]
         }
 
-        let result = (git ...$clone_args | complete)
-
-        if $result.exit_code == 0 {
-            log info $"Clone complete: ($target_dir)"
-        } else {
-            log error $"Failed to clone: ($result.stderr)"
-        }
+        run-git $clone_args $"Failed to clone ($repo_url)"
+        log info $"Clone complete: ($target_dir)"
     }
 }
 
@@ -128,11 +125,7 @@ export def "download all" [...profiles: list<any>]: any -> any {
         let containerfile = $profile.containerfile
 
         # Extract directory from containerfile path (e.g., ".devcontainer/Dockerfile" → ".devcontainer")
-        let repo_dir = if $containerfile =~ "/" {
-            $containerfile | path dirname
-        } else {
-            "."
-        }
+        let repo_dir = (repo-dir $containerfile)
 
         let repo_branch = $profile.repo_branch? | default "main"
 

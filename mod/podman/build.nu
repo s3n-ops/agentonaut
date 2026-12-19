@@ -5,10 +5,11 @@ export def containerfile [
     image_tag: string           # Image tag to assign (e.g. localhost/claude:latest)
     containerfile: string       # Path to the Containerfile
     context: string             # Build context directory
+    root_path: string           # Project root directory for temporary build files
     --base-image-override: string = ""  # Replace the FROM image in the Containerfile
     --build-args: record = {}           # Build arguments passed as --build-arg key=value
     --no-cache                          # Disable build cache
-]: any -> int {
+]: any -> nothing {
     log info $"Building: ($image_tag)"
 
     let containerfile_abs = ($containerfile | path expand)
@@ -26,13 +27,21 @@ export def containerfile [
         }
     }
 
-    let temp_dir = ($env.agentonaut.cfg.root_path | path join ".build")
+    let temp_dir = ($root_path | path join ".build")
     mkdir $temp_dir
 
     # Inject custom base image into a temporary Containerfile if override is requested
     let build_containerfile = if ($base_image_override | is-not-empty) {
-        let content = (open $containerfile_abs)
-        let modified = ($content | str replace --regex '^FROM\s+\S+' $"FROM ($base_image_override)")
+        let content = (open --raw $containerfile_abs | into string)
+        let modified = (
+            $content
+            | str replace --regex --no-expand '(?m)^FROM\s+\S+' $"FROM ($base_image_override)"
+        )
+        if $modified == $content {
+            error make {
+                msg: $"No FROM instruction found in ($containerfile_abs)"
+            }
+        }
         let sanitized_tag = ($image_tag | str replace --all --regex "/|:" "_")
         let temp_file = ($temp_dir | path join $"Containerfile.($sanitized_tag)")
         $modified | save --force $temp_file
@@ -70,10 +79,8 @@ export def containerfile [
 
     if $result.exit_code == 0 {
         log info $"Built: ($image_tag)"
-        return 0
     } else {
-        log error $"Build failed: ($result.stderr)"
-        return 1
+        error make {msg: $"Build failed for ($image_tag): ($result.stderr | str trim)"}
     }
 }
 

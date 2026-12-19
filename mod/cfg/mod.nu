@@ -1,5 +1,5 @@
 use std/log
-const CFG_MODULE_VERSION = "0.8.6"
+const CFG_MODULE_VERSION = "0.8.10"
 
 # Loads TOML config into $env.<app_name>.
 # Prioritizes ease of use over module purity by design.
@@ -17,12 +17,17 @@ export def --env init [
     app_name: string
     config_name: string = "config"
     --preprocessor: closure  # Optional: process file content before parsing (e.g., decrypt)
+    --root-path: string = "" # Optional: override application root path
 ]: any -> nothing {
     let env_name = ($app_name | str lowercase)
 
     # Determine application root path (caller in bin/, so root is ../)
     # Note: $env.FILE_PWD points to the directory containing the script (bin/), not the script file itself.
-    let root_path = ($env.FILE_PWD | path dirname)
+    let root_path = if ($root_path | is-not-empty) {
+        $root_path
+    } else {
+        $env.FILE_PWD | path dirname
+    }
 
     let config_file = (locate $app_name $config_name $root_path)
 
@@ -34,9 +39,17 @@ export def --env init [
     log debug $"Loading config from: ($config_file)"
 
     let cfg = if ($preprocessor | is-not-empty) {
-        try { do $preprocessor $config_file | from toml }
+        try {
+            do $preprocessor $config_file | from toml
+        } catch {|err|
+            error make {msg: $"Failed to load config ($config_file): ($err.msg)"}
+        }
     } else {
-        try { open $config_file }
+        try {
+            open $config_file
+        } catch {|err|
+            error make {msg: $"Failed to load config ($config_file): ($err.msg)"}
+        }
     }
 
     # Add application root path automatically
@@ -64,7 +77,7 @@ export def --env init [
 }
 
 # Resolve config path using XDG priorities (Project > User > System)
-def locate [app_name: string, config_name: string, root_path: string]: any -> string {
+export def locate [app_name: string, config_name: string, root_path: string]: any -> string {
     let config_dir = if ($env.XDG_CONFIG_HOME? | is-empty) {
         $"($env.HOME)/.config"
     } else {
@@ -107,50 +120,17 @@ def locate [app_name: string, config_name: string, root_path: string]: any -> st
     }
 }
 
-# Reload configuration from disk (invalidate singleton cache)
-# Also updates application root path
-# Recreates both hierarchical (config) and flat (config_index) variants
-export def --env reload [
+# Setup user configuration by copying the skeleton config
+export def setup [
     app_name: string
     config_name: string = "config"
-    --preprocessor: closure  # Optional: process file content before parsing (e.g., decrypt)
-]: any -> nothing {
-
-    # Use app_name (lowercase) as namespace
-    let env_name = ($app_name | str lowercase)
-
-    # Determine application root path
-    let root_path = ($env.FILE_PWD | path dirname)
-
-    let config_file = (locate $app_name $config_name $root_path)
-    log debug $"Reloading config from: ($config_file)"
-
-    let cfg = if ($preprocessor | is-not-empty) {
-        try { do $preprocessor $config_file | from toml }
+    --root-path: string = "" # Optional: override application root path
+]: any -> record {
+    let root_path = if ($root_path | is-not-empty) {
+        $root_path
     } else {
-        try { open $config_file }
+        $env.FILE_PWD | path dirname
     }
-
-    # Add application root path automatically
-    let cfg_with_path = ($cfg | upsert root_path $root_path)
-
-    # Create both hierarchical and indexed variants
-    let env_update = {
-        ($env_name): {
-            cfg: $cfg_with_path,
-            cfg_idx: (unfold $cfg_with_path)
-        }
-    }
-    $env_update | load-env
-
-    log info $"Config reloaded in \$env.($env_name).cfg and \$env.($env_name).cfg_idx"
-    log debug $"Config file: ($config_file)"
-    log debug $"App root path set to: ($root_path)"
-}
-
-# Setup user configuration by copying the skeleton config
-export def setup [app_name: string, config_name: string = "config"]: any -> record {
-    let root_path = ($env.FILE_PWD | path dirname)
     let skel_path = $"($root_path)/conf/($config_name).skel.toml"
     
     let config_dir = if ($env.XDG_CONFIG_HOME? | is-empty) {
@@ -162,7 +142,11 @@ export def setup [app_name: string, config_name: string = "config"]: any -> reco
     let user_config_path = ($config_dir | path join $"($config_name).toml")
 
     if not ($config_dir | path exists) {
-        try { mkdir $config_dir }
+        try {
+            mkdir $config_dir
+        } catch {|err|
+            error make {msg: $"Failed to create config directory ($config_dir): ($err.msg)"}
+        }
     }
 
     if not ($user_config_path | path exists) {
@@ -314,143 +298,6 @@ export def extract [
     }
 }
 
-# Extract config subtree by field value (single match)
-# Finds first array element where field matches value and returns all sibling fields
-# For multiple matches, use 'cfg extract query' instead
-# Usage: $config | cfg extract by id "claude"                              # → record (single)
-#        $config | cfg extract by --starts-with container_name "mcp-"      # prefix matching
-#        $config | cfg extract by --ends-with image_tag ":latest"          # suffix matching
-#        $config | cfg extract by --contains description "MCP"             # substring matching
-#        $config | cfg extract by --regex id '^claude.*'                   # regex matching
-#        $config | cfg extract by --scope "container.profile" id "gemini"  # scope to specific section
-#        $config | cfg extract by --output-separator "_" id "claude"       # with separator
-export def "extract by" [
-    field: string
-    value: string
-    --starts-with(-s)
-    --ends-with(-e)
-    --contains(-c)
-    --regex(-r)
-    --scope: string
-    --output-separator(-o): string = "."
-]: record -> record {
-    let config = $in
-
-    # Use extract query and take first match
-    let results = (
-        $config
-        | extract query $field $value
-            --starts-with=$starts_with
-            --ends-with=$ends_with
-            --contains=$contains
-            --regex=$regex
-            --scope=$scope
-            --output-separator=$output_separator
-    )
-
-    if ($results | is-empty) {
-        error make {
-            msg: $"No entry found where ($field) = ($value)"
-        }
-    }
-
-    $results | first
-}
-
-# Extract all config subtrees matching field value (multi-match)
-# Finds all array elements where field matches value and returns all sibling fields
-# Always returns a list, even if empty or single match
-# Usage: $config | cfg extract query origin "local"                           # → list<record> (all matches)
-#        $config | cfg extract query --scope "container.profile" origin "local" # → list<record> (scoped)
-#        $config | cfg extract query --starts-with container_name "mcp-"      # prefix matching
-#        $config | cfg extract query --ends-with image_tag ":latest"          # suffix matching
-#        $config | cfg extract query --contains description "MCP"             # substring matching
-#        $config | cfg extract query --regex id '^claude.*'                   # regex matching
-export def "extract query" [
-    field: string
-    value: string
-    --starts-with(-s)
-    --ends-with(-e)
-    --contains(-c)
-    --regex(-r)
-    --scope: string
-    --output-separator(-o): string = "."
-]: record -> list<record> {
-    let config = $in
-
-    # Filter by scope if provided
-    let scoped_config = if ($scope | is-not-empty) {
-        $config
-        | transpose key value
-        | where {|it| $it.key | str starts-with $"($scope)."}
-        | reduce --fold {} {|item, acc|
-            $acc | insert $item.key $item.value
-        }
-    } else {
-        $config
-    }
-
-    # Find ALL keys that end with .field and have matching value
-    let matching_keys = (
-        $scoped_config
-        | transpose key value
-        | where ($it.key | str ends-with $".($field)") and (
-                if $starts_with {
-                    $it.value | str starts-with $value
-                } else if $ends_with {
-                    $it.value | str ends-with $value
-                } else if $contains {
-                    $it.value | str contains $value
-                } else if $regex {
-                    $it.value =~ $value
-                } else {
-                    $it.value == $value
-                }
-            )
-    )
-
-    # For each matching key, extract all siblings
-    $matching_keys | each {|match|
-        # Extract prefix (everything before the last dot)
-        let prefix = ($match.key | split row "." | drop | str join ".")
-
-        # Extract all keys with this prefix
-        let siblings = (
-            $scoped_config
-            | transpose key value
-            | where {|it| $it.key | str starts-with $"($prefix)."}
-        )
-
-        # Build result record with cleaned keys (remove prefix and apply separator)
-        let cleaned = (
-            $siblings
-            | each {|item|
-                {
-                    key: ($item.key | str replace $"($prefix)." "")
-                    value: $item.value
-                }
-            }
-        )
-
-        # Replace separator in output keys if not default
-        let transformed = if $output_separator != "." {
-            $cleaned | each {|item|
-                {
-                    key: ($item.key | str replace --all "." $output_separator)
-                    value: $item.value
-                }
-            }
-        } else {
-            $cleaned
-        }
-
-        $transformed
-        | reduce --fold {} {|item, acc|
-            $acc | insert $item.key $item.value
-        }
-    }
-}
-
 # Extract nested profile by section and name
 # Designed for nested tables pattern: profile.agent.claude, profile.container.claude
 # Strips the section.name prefix from keys, returning only field names
@@ -470,11 +317,17 @@ export def "extract nested" [
         | extract --starts-with $prefix
     )
 
-    # Remove prefix from keys
+    # Remove prefix from keys and apply output separator
     $matched
     | items {|key, value|
+        let stripped = ($key | str replace $prefix "")
+        let final_key = if $output_separator != "." {
+            $stripped | str replace --all "." $output_separator
+        } else {
+            $stripped
+        }
         {
-            key: ($key | str replace $prefix "")
+            key: $final_key
             value: $value
         }
     }

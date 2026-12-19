@@ -100,60 +100,6 @@ def "extract with output-separator replaces dots in output keys" []: record -> n
 }
 
 #
-# extract query
-#
-
-@test
-def "extract query returns all records matching field value" []: record -> nothing {
-    let result = ($in.config | cfg extract query "type" "container")
-    assert equal ($result | length) 2
-}
-
-@test
-def "extract query returns empty list when no match" []: record -> nothing {
-    assert equal ($in.config | cfg extract query "type" "nonexistent") []
-}
-
-@test
-def "extract query with scope limits search to section" []: record -> nothing {
-    let result = ($in.config | cfg extract query --scope "agent" "type" "container")
-    assert equal ($result | length) 2
-}
-
-@test
-def "extract query with starts-with matches prefix" []: record -> nothing {
-    let result = ($in.config | cfg extract query --starts-with "id" "cl")
-    assert equal ($result | length) 1
-    assert equal ($result | first | get id) "claude"
-}
-
-@test
-def "extract query result records contain sibling fields" []: record -> nothing {
-    let result = ($in.config | cfg extract query "id" "antigravity")
-    let entry = ($result | first)
-    assert equal $entry.id "antigravity"
-    assert equal $entry.type "container"
-    assert equal $entry.yaml_file "antigravity.yaml"
-}
-
-#
-# extract by
-#
-
-@test
-def "extract by returns first matching record" []: record -> nothing {
-    let result = ($in.config | cfg extract by "id" "claude")
-    assert equal $result.id "claude"
-    assert equal $result.type "container"
-}
-
-@test
-def "extract by errors when no match found" []: record -> nothing {
-    let ctx = $in
-    assert error { $ctx.config | cfg extract by "id" "nonexistent" }
-}
-
-#
 # extract nested
 #
 
@@ -164,4 +110,82 @@ def "extract nested returns fields stripped of section prefix" []: record -> not
     assert equal $result.id "claude"
     assert equal $result.type "container"
     assert equal $result.yaml_file "claude.yaml"
+}
+
+@test
+def "extract nested applies output-separator" []: record -> nothing {
+    let nested_cfg = {
+        "profile.agent.claude.nested.key": "val"
+        "profile.agent.claude.id": "claude"
+    }
+    let result = ($nested_cfg | cfg extract nested "profile.agent" "claude" --output-separator "_")
+    assert equal $result.nested_key "val"
+    assert equal $result.id "claude"
+}
+
+#
+# init and setup with --root-path
+#
+
+@test
+def "init with root-path loads config and builds index" [] {
+    let tmp = (mktemp --directory)
+    try {
+        let conf_dir = ($tmp | path join "conf")
+        mkdir $conf_dir
+        "[chat]\nbase_path = \"/tmp/chat\"\n" | save --force ($conf_dir | path join "config.toml")
+
+        with-env {XDG_CONFIG_HOME: ($tmp | path join "xdg")} {
+            cfg init "testcfgapp" --root-path $tmp
+            assert equal $env.testcfgapp.cfg.chat.base_path "/tmp/chat"
+            assert equal ($env.testcfgapp.cfg_idx | get "chat.base_path") "/tmp/chat"
+            assert equal $env.testcfgapp.cfg.root_path $tmp
+        }
+    } catch {|err|
+        rm --recursive --force $tmp
+        error make $err
+    }
+    rm --recursive --force $tmp
+}
+
+@test
+def "init with root-path errors on invalid toml" [] {
+    let tmp = (mktemp --directory)
+    try {
+        let conf_dir = ($tmp | path join "conf")
+        mkdir $conf_dir
+        "not = [valid toml" | save --force ($conf_dir | path join "config.toml")
+
+        with-env {XDG_CONFIG_HOME: ($tmp | path join "xdg")} {
+            assert error { cfg init "testcfgbad" --root-path $tmp }
+        }
+    } catch {|err|
+        rm --recursive --force $tmp
+        error make $err
+    }
+    rm --recursive --force $tmp
+}
+
+@test
+def "setup with root-path copies skeleton config into XDG_CONFIG_HOME" [] {
+    let tmp = (mktemp --directory)
+    try {
+        let conf_dir = ($tmp | path join "conf")
+        let xdg_dir = ($tmp | path join "xdg")
+        mkdir $conf_dir
+        "[app]\nname = \"demo\"\n" | save --force ($conf_dir | path join "config.skel.toml")
+
+        let result = (
+            with-env {XDG_CONFIG_HOME: $xdg_dir} {
+                cfg setup "testsetupapp" --root-path $tmp
+            }
+        )
+        assert equal $result.created true
+        assert ($result.path | path exists)
+        assert equal (open --raw $result.path) "[app]\nname = \"demo\"\n"
+    } catch {|err|
+        rm --recursive --force $tmp
+        error make $err
+    }
+    rm --recursive --force $tmp
 }

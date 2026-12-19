@@ -1,6 +1,7 @@
 use std/log
+use util
 
-const MCP_MODULE_VERSION = "0.6.12"
+const MCP_MODULE_VERSION = "0.6.14"
 
 #
 # Register MCPs in running container from config
@@ -19,13 +20,7 @@ export def register [
     }
 
     # Sanitize workspace path for container path
-    let workspace_sanitized = (
-        $cfg_data.workspace_path
-        | str replace --regex '^/' ''
-        | str replace --regex '[^a-zA-Z0-9._-]' '-' --all
-        | str replace --regex '-+' '-' --all
-        | str trim --char '-'
-    )
+    let workspace_sanitized = ($cfg_data.workspace_path | util sanitize path)
 
     let container_workspace = $"/workspace/($workspace_sanitized)"
     let full_container_name = $"($cfg_data.pod_name)-($cfg_data.container_name)"
@@ -41,7 +36,8 @@ export def register [
         return
     }
 
-    let mcp_cmd_base = ($mcp_command_template | split row " " | first)
+    let mcp_template_tokens = ($mcp_command_template | split row " " | where ($it | is-not-empty))
+    let mcp_cmd_base = ($mcp_template_tokens | first)
     mut registered_any = false
 
     # Register each MCP
@@ -49,21 +45,25 @@ export def register [
         log info $"Registering MCP: ($mcp.name) \(($mcp.transport)\)"
 
         # Remove existing MCP to ensure clean registration with current config
-        let remove_cmd = $"cd ($container_workspace) && ($mcp_cmd_base) mcp remove ($mcp.name)"
-        do { ^podman exec $full_container_name bash -c $remove_cmd } | complete
+        do {
+            ^podman exec --workdir $container_workspace $full_container_name $mcp_cmd_base "mcp" "remove" $mcp.name
+        } | complete
 
-        # Substitute template variables
-        let mcp_command = (
-            $mcp_command_template
-            | str replace "{transport}" $mcp.transport
-            | str replace "{name}" $mcp.name
-            | str replace "{url}" $mcp.url
+        # Substitute template variables per token without shell interpolation
+        let mcp_args = (
+            $mcp_template_tokens
+            | each {|token|
+                $token
+                | str replace "{transport}" $mcp.transport
+                | str replace "{name}" $mcp.name
+                | str replace "{url}" $mcp.url
+            }
         )
 
-        let cmd = $"cd ($container_workspace) && ($mcp_command)"
-
         let result = (
-            do { ^podman exec $full_container_name bash -c $cmd } | complete
+            do {
+                ^podman exec --workdir $container_workspace $full_container_name ...$mcp_args
+            } | complete
         )
 
         if $result.exit_code == 0 {

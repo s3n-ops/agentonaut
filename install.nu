@@ -17,16 +17,16 @@ def main [] {
     # Pre-flight check with minimum versions
     let requirements = [
         { name: "podman",        cmd: "podman",        min_version: "5.0.0" }
-        { name: "nushell",       cmd: "nu",            min_version: "0.114.0" }
+        { name: "nushell",       cmd: "nu",            min_version: "0.117.0" }
         { name: "minijinja-cli", cmd: "minijinja-cli", min_version: "2.0.0" }
         { name: "git",           cmd: "git",           min_version: "2.25.0" }
     ]
 
-    if not (preflight_check $requirements) {
+    if not (preflight-check $requirements) {
         exit 1
     }
 
-    if not (check_rootless) {
+    if not (check-rootless) {
         exit 1
     }
 
@@ -42,25 +42,25 @@ def main [] {
     let chat_dir = ($env.HOME | path join "Documents" "agentonaut")
     let skel_config = ($project_root | path join "conf" "config.skel.toml")
 
-    if not (confirm_install $project_root $target $user_config_dir $user_data_dir $chat_dir) {
+    if not (confirm-install $project_root $target $user_config_dir $user_data_dir $chat_dir) {
         print "Aborted."
         exit 0
     }
 
     # Orchestration
-    setup_bin_dir $bin_dir
-    install_wrapper $target $source $wrapper_template $project_root
-    init_config $project_root $user_config_dir $user_config_file $skel_config
-    setup_chat_dir $chat_dir
-    run_host_setup $target
-    run_network_create $target
-    run_git_download $target
-    run_agent_setup $target
-    verify_path $bin_dir $user_config_file $project_root
+    setup-bin-dir $bin_dir
+    install-wrapper $target $source $wrapper_template $project_root
+    init-config $project_root $user_config_dir $user_config_file $skel_config
+    setup-chat-dir $chat_dir
+    run-host-setup $target
+    run-network-create $target
+    run-git-download $target
+    run-agent-setup $target
+    verify-path $bin_dir $project_root
 }
 
 # Confirmation prompt before installation
-def confirm_install [project_root: path, target: path, user_config_dir: path, user_data_dir: path, chat_dir: path]: nothing -> bool {
+def confirm-install [project_root: path, target: path, user_config_dir: path, user_data_dir: path, chat_dir: path]: nothing -> bool {
     [
         ""
         "Agentonaut installation"
@@ -78,7 +78,7 @@ def confirm_install [project_root: path, target: path, user_config_dir: path, us
 }
 
 # Chat Directory Creation
-def setup_chat_dir [chat_dir: path] {
+def setup-chat-dir [chat_dir: path] {
     if not ($chat_dir | path exists) {
         print $"(ansi yellow)» Creating chat directory: ($chat_dir)(ansi reset)"
         mkdir $chat_dir
@@ -86,7 +86,7 @@ def setup_chat_dir [chat_dir: path] {
 }
 
 # Check rootless Podman configuration
-def check_rootless []: nothing -> bool {
+def check-rootless []: nothing -> bool {
     print $"(ansi yellow)» Checking rootless Podman configuration...(ansi reset)"
 
     # User namespace mapping via podman unshare
@@ -99,10 +99,10 @@ def check_rootless []: nothing -> bool {
 
     # subuid/subgid entries for current user
     let subuid_ok = (
-        try { (open "/etc/subuid" | str contains $env.USER) } catch { false }
+        try { (open --raw "/etc/subuid" | into string) =~ $"(?m)^($env.USER):" } catch { false }
     )
     let subgid_ok = (
-        try { (open "/etc/subgid" | str contains $env.USER) } catch { false }
+        try { (open --raw "/etc/subgid" | into string) =~ $"(?m)^($env.USER):" } catch { false }
     )
 
     let results = [
@@ -138,11 +138,11 @@ def check_rootless []: nothing -> bool {
 
     print $"  For troubleshooting Podman rootless, refer to the official documentation: https://docs.podman.io/en/latest/markdown/podman.1.html#rootless-mode"
 
-    $unshare_ok and $network_ok
+    $unshare_ok and $subuid_ok and $subgid_ok and $network_ok
 }
 
 # Pre-flight check for dependencies and versions
-def preflight_check [requirements: list<any>] {
+def preflight-check [requirements: list<any>] {
     print $"(ansi yellow)» Running pre-flight checks...(ansi reset)"
     
     let results = (
@@ -158,8 +158,8 @@ def preflight_check [requirements: list<any>] {
                 }
             }
 
-            let current_version = (get_version $req.cmd)
-            let is_ok = (compare_versions $current_version $req.min_version)
+            let current_version = (get-version $req.cmd)
+            let is_ok = (compare-versions $current_version $req.min_version)
 
             {
                 name: $req.name
@@ -181,7 +181,7 @@ def preflight_check [requirements: list<any>] {
 }
 
 # Extracts version string from various command outputs
-def get_version [cmd: string] {
+def get-version [cmd: string] {
     let output = (
         if $cmd == "podman" {
             ^podman --version
@@ -202,7 +202,7 @@ def get_version [cmd: string] {
 }
 
 # Simple semantic version comparison (returns true if current >= min)
-def compare_versions [current: string, min: string] {
+def compare-versions [current: string, min: string] {
     let c = ($current | split row "." | each { |it| $it | into int })
     let m = ($min | split row "." | each { |it| $it | into int })
 
@@ -216,7 +216,7 @@ def compare_versions [current: string, min: string] {
 }
 
 # Idempotent Directory Creation
-def setup_bin_dir [bin_dir: path] {
+def setup-bin-dir [bin_dir: path] {
     if not ($bin_dir | path exists) {
         print $"(ansi yellow)» Creating bin directory: ($bin_dir)(ansi reset)"
         mkdir $bin_dir
@@ -224,7 +224,7 @@ def setup_bin_dir [bin_dir: path] {
 }
 
 # Wrapper Script Generation
-def install_wrapper [
+def install-wrapper [
     target: path
     source: path
     template: path
@@ -243,14 +243,14 @@ def install_wrapper [
 }
 
 # Configuration Initialization
-def init_config [
+def init-config [
     project_root: path
     user_config_dir: path
     user_config_file: path
     skel_config: path
 ] {
     let config_locations = [
-        ($project_root | path join "config.toml")
+        ($project_root | path join "conf" "config.toml")
         $user_config_file
         "/etc/agentonaut/config.toml"
     ]
@@ -281,7 +281,6 @@ def "main nutest" [] {
 
     if ($nutest_target | path exists) {
         print $"(ansi yellow)» Updating nutest at ($nutest_target)...(ansi reset)"
-        rm --recursive --force $nutest_target
     } else {
         print $"(ansi yellow)» Downloading nutest...(ansi reset)"
     }
@@ -292,8 +291,10 @@ def "main nutest" [] {
         ^git clone --quiet --depth 1 "https://github.com/vyadh/nutest.git" $tmp_dir
 
         if not ($lib_dir | path exists) { mkdir $lib_dir }
+        if ($nutest_target | path exists) { rm --recursive --force $nutest_target }
 
         cp --recursive ($tmp_dir | path join "nutest") $nutest_target
+        rm --recursive --force $tmp_dir
 
         [
             $"(ansi green)nutest installed to ($nutest_target)(ansi reset)"
@@ -301,26 +302,26 @@ def "main nutest" [] {
             "  bin/run-tests.nu"
         ] | print --raw
     } catch {|err|
-        print $"(ansi red)Error: ($err.msg)(ansi reset)"
+        print --stderr $"(ansi red)Error: ($err.msg)(ansi reset)"
+        rm --recursive --force $tmp_dir
+        exit 1
     }
-
-    rm --recursive --force $tmp_dir
 }
 
 # Host Environment Setup
-def run_host_setup [wrapper: path] {
+def run-host-setup [wrapper: path] {
     print $"(ansi yellow)» Setting up host environment...(ansi reset)"
     ^$wrapper host setup
 }
 
 # Container Network Creation
-def run_network_create [wrapper: path] {
+def run-network-create [wrapper: path] {
     print $"(ansi yellow)» Creating container network...(ansi reset)"
     ^$wrapper network create
 }
 
 # Upstream Containerfile Download
-def run_git_download [wrapper: path] {
+def run-git-download [wrapper: path] {
     print $"(ansi yellow)» Downloading upstream Containerfiles...(ansi reset)"
     try {
         ^$wrapper git download "all"
@@ -330,15 +331,15 @@ def run_git_download [wrapper: path] {
 }
 
 # Agent Add-On Installation
-def run_agent_setup [wrapper: path] {
+def run-agent-setup [wrapper: path] {
     print $"(ansi yellow)» Installing agent add-ons...(ansi reset)"
-    for agent in ["claude" "antigravity"] {
+    for agent in ["claude" "antigravity" "opencode"] {
         ^$wrapper agent setup $agent
     }
 }
 
 # Return next steps message after installation
-def next_steps [project_root: path] {
+def next-steps [project_root: path] {
     [
         $"(ansi yellow_bold)Next steps:(ansi reset)"
         "  1. Build container images:           agentonaut image build by origin local"
@@ -357,7 +358,7 @@ def next_steps [project_root: path] {
 }
 
 # PATH Verification
-def verify_path [bin_dir: path, user_config_file: path, project_root: path] {
+def verify-path [bin_dir: path, project_root: path] {
     let path_list = ($env.PATH | split row (char esep))
     if $bin_dir not-in $path_list {
         [
@@ -366,15 +367,15 @@ def verify_path [bin_dir: path, user_config_file: path, project_root: path] {
             $"(ansi yellow)For Bash/Zsh \(~/.bashrc or ~/.zshrc\):(ansi reset)"
             $"(ansi cyan)  export PATH=\"($bin_dir):\$PATH\"(ansi reset)"
             $"(ansi yellow)For Nushell \(~/.config/nushell/env.nu\):(ansi reset)"
-            $"(ansi cyan)  $env.PATH = ($env.PATH | prepend '($bin_dir)')(ansi reset)"
+            $"(ansi cyan)  \$env.PATH = \(\$env.PATH | prepend '($bin_dir)'\)(ansi reset)"
             ""
         ] | print --raw
-        next_steps $project_root | print --raw
+        next-steps $project_root | print --raw
     } else {
         [
             $"(ansi green)» Installation complete.(ansi reset)"
             ""
         ] | print --raw
-        next_steps $project_root | print --raw
+        next-steps $project_root | print --raw
     }
 }

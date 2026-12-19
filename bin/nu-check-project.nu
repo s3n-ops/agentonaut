@@ -1,22 +1,27 @@
 #!/usr/bin/env nu
 
 #
-# Script to check Nushell syntax for all *.nu files in bin/ and mod/
+# Script to check Nushell syntax for all *.nu files across the project
 #
 
-def main []: any -> any {
+def main []: nothing -> nothing {
     let project_root = (pwd)
     let mod_dir = ($project_root | path join "mod")
-    let directories = ["bin" "mod"]
-    
-    let files = (
+    let directories = ["bin" "mod" "tests"]
+
+    let dir_files = (
         $directories
         | each {|dir| glob ($"($dir)/**/*.nu") }
         | flatten
     )
+    let extra_files = (
+        (glob "install.nu")
+        | append (glob "container/custom/*/bin/start.nu")
+    )
+    let files = ($dir_files | append $extra_files | sort)
 
     if ($files | is-empty) {
-        print "No Nushell files found in bin/ or mod/."
+        print "No Nushell files found to check."
         return
     }
 

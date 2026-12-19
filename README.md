@@ -23,7 +23,7 @@ Tested on Linux. The install script runs a pre-flight check before proceeding.
   - `/etc/subuid` and `/etc/subgid` must have entries for the user
   - `pasta` (package `passt`) must be installed for rootless networking
   - See [Rootless mode](https://docs.podman.io/en/latest/markdown/podman.1.html#rootless-mode) in the Podman documentation
-- Nushell (v0.114.0+)
+- Nushell (v0.117.0+)
 - minijinja-cli (v2.0.0+, `cargo install minijinja-cli`)
 - git (v2.25.0+)
 
@@ -572,7 +572,7 @@ $env.agentonaut.cfg.profile   # Profile table
 $env.agentonaut.cfg_idx       # Flattened dot-notation index
 ```
 
-Configuration is loaded and managed exclusively by the main script. Modules under `mod/` do not access `$env.agentonaut` directly. Instead, the main script extracts the relevant data and passes it as parameters. This keeps modules decoupled from the application-specific `$env` key and reusable in other projects. The `cfg` module provides helper functions (`extract`, `unfold`, `extract query`, etc.) for querying and transforming configuration data before passing it to modules.
+Configuration is loaded and managed exclusively by the main script. Modules under `mod/` do not access `$env.agentonaut` directly. Instead, the main script extracts the relevant data and passes it as parameters. This keeps modules decoupled from the application-specific `$env` key and reusable in other projects. The `cfg` module provides helper functions (`unfold`, `extract`, `extract nested`) for querying and transforming configuration data before passing it to modules.
 
 ### Security Trade-offs
 
@@ -624,17 +624,19 @@ The `tests/` directory contains unit tests for pure module functions in `mod/`. 
 
 Re-run the command to update nutest to the latest version.
 
-Only modules with pure functions are unit-testable. A function is pure if it takes data as parameters, produces a deterministic result, and has no side effects. Modules that invoke external processes (`podman`, `git`), perform file I/O, or mutate `$env` require a live system and are only suitable as integration tests.
+Modules receive their data as parameters, so most functions are tested with plain input data. Functions that call `podman` run against a stub script prepended to `PATH`. Functions that call `git` or touch files work in a temporary directory. The tests need no running containers and no network access.
 
-The testable modules are:
+The tested modules are:
 
 | Module | Tested functions |
 |--------|-----------------|
 | `mod/util` | `sanitize path`, `sanitize name` |
-| `mod/script` | `shorten text`, `clean description`, `get namespaces`, `set-nested-path`, `env override` |
-| `mod/profile` | `convert-to-list`, `get-nested`, `list-names`, `list-types`, `list-by-type`, `fetch`, `filter-by-type`, `query`, `query with-repo`, `extract`, `fetch multiple` |
-| `mod/cfg` | `unfold`, `extract`, `extract by`, `extract query`, `extract nested` |
-| `mod/podman/kube` | `update container`, `update volumes`, `update volumes by name`, `update workspace` |
+| `mod/script` | `clean description`, `get namespaces`, `set-nested-path`, `env override` |
+| `mod/profile` | `get-nested`, `list-by-type`, `query` |
+| `mod/cfg` | `init`, `setup`, `unfold`, `extract`, `extract nested` |
+| `mod/git` | `repo-dir`, `clone repo` |
+| `mod/mcp` | `register` |
+| `mod/podman` | `build containerfile`, `pod exists`, `pod stop`, `pod rm`, `pod ps` |
 | `mod/version` | `select-latest-tag` |
 
 ### Run all tests
