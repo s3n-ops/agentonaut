@@ -3,7 +3,7 @@ use std/log
 use podman
 use profile
 
-const SESSION_MODULE_VERSION = "0.1.1"
+const SESSION_MODULE_VERSION = "0.1.2"
 
 #
 # Public interface
@@ -85,16 +85,11 @@ export def launch [
 
     log info $"Starting pod ($template_data.pod_name) with podman kube play..."
     log warning "First start may take several minutes (--userns=keep-id ownership mapping)."
-    let play_result = (
-        podman-kube-play
-            $cfg.agentonaut.podman.network
-            $tmp_file_path
-            --replace
-    )
-
-    if $play_result.exit_code != 0 {
-        log error $"Failed to start pod: ($play_result.stderr | str trim)"
-        error make {msg: "Failed to start pod with podman kube play"}
+    try {
+        podman kube play $tmp_file_path --network $cfg.agentonaut.podman.network --replace
+    } catch {|err|
+        log error $err.msg
+        error make {msg: $err.msg}
     }
 
     log info "Pod started, setting up MCPs..."
@@ -104,7 +99,8 @@ export def launch [
         try {
             register-mcps $template_data $full_container_name
             log info "Attaching to container..."
-            podman-attach $full_container_name
+            log info $"Starting session in container: ($full_container_name)"
+            podman exec $full_container_name --interactive "/usr/local/bin/start.nu"
             null
         } catch {|err|
             $err
@@ -439,18 +435,18 @@ def ensure-shared-pod [
     let pod_name = $cfg.agentonaut.podman.shared_pod_name
 
     if (podman pod exists $pod_name) {
-        let state = (podman-pod-state $pod_name)
+        let state = (try { podman pod state $pod_name } catch { "" })
 
-        if $state.exit_code == 0 and ($state.stdout | str trim) == "Running" {
+        if $state == "Running" {
             log info $"Shared MCP pod already running: ($pod_name)"
             return
         }
 
         log info $"Shared MCP pod exists but is not running, starting it: ($pod_name)"
-        let start_result = (podman-pod-start $pod_name)
-
-        if $start_result.exit_code != 0 {
-            log error $"Failed to start existing shared MCP pod: ($start_result.stderr | str trim)"
+        try {
+            podman pod start $pod_name
+        } catch {|err|
+            log error $err.msg
             error make {msg: $"Failed to start shared MCP pod: ($pod_name)"}
         }
 
@@ -469,12 +465,10 @@ def ensure-shared-pod [
 
     render-kube-template $template_path $shared_data $tmp_file_path
 
-    let play_result = (
-        podman-kube-play $cfg.agentonaut.podman.network $tmp_file_path
-    )
-
-    if $play_result.exit_code != 0 {
-        log error $"Failed to start shared MCP pod: ($play_result.stderr | str trim)"
+    try {
+        podman kube play $tmp_file_path --network $cfg.agentonaut.podman.network
+    } catch {|err|
+        log error $err.msg
         error make {msg: $"Failed to start shared MCP pod: ($pod_name)"}
     }
 
@@ -514,7 +508,9 @@ def register-mcps [
         log info $"Registering MCP: ($mcp.name) \(($mcp.transport)\)"
 
         # Remove any previous registration for the same name first
-        podman-exec $container_workspace $full_container_name [$mcp_cmd_base "mcp" "remove" $mcp.name] | ignore
+        try {
+            podman exec $full_container_name --workdir $container_workspace $mcp_cmd_base "mcp" "remove" $mcp.name | ignore
+        } catch {}
 
         # Substitute placeholders per argv token so special characters stay literal
         let mcp_args = (
@@ -527,63 +523,22 @@ def register-mcps [
             }
         )
 
-        let result = (podman-exec $container_workspace $full_container_name $mcp_args)
-
-        if $result.exit_code == 0 {
+        try {
+            podman exec $full_container_name --workdir $container_workspace ...$mcp_args | ignore
             log info $"MCP registered: ($mcp.name)"
             $registered_any = true
-        } else {
-            log warning $"Failed to register MCP ($mcp.name): ($result.stderr | str trim)"
+        } catch {|err|
+            log warning $"Failed to register MCP ($mcp.name): ($err.msg)"
         }
     }
 
     # Restart container only when at least one MCP was registered to apply changes and refresh TTY
     if $registered_any {
         log info $"Restarting agent container to apply configuration: ($full_container_name)"
-        let restart_result = (podman-restart $full_container_name)
-        if $restart_result.exit_code != 0 {
-            log error $"Failed to restart container: ($restart_result.stderr | str trim)"
+        try {
+            podman container restart $full_container_name
+        } catch {|err|
+            log error $err.msg
         }
     }
-}
-
-#
-# Podman adapter (temporary until Candidate 2 moves these into mod/podman)
-#
-
-def podman-pod-state [pod_name: string]: nothing -> record {
-    ^podman pod inspect $pod_name "--format" "{{.State}}" | complete
-}
-
-def podman-pod-start [pod_name: string]: nothing -> record {
-    ^podman pod start $pod_name | complete
-}
-
-def podman-kube-play [
-    network: string
-    yaml_path: string
-    --replace
-]: nothing -> record {
-    if $replace {
-        ^podman kube play "--replace" "--network" $network $yaml_path | complete
-    } else {
-        ^podman kube play "--network" $network $yaml_path | complete
-    }
-}
-
-def podman-exec [
-    workdir: string
-    container_name: string
-    args: list<string>
-]: nothing -> record {
-    ^podman exec "--workdir" $workdir $container_name ...$args | complete
-}
-
-def podman-restart [container_name: string]: nothing -> record {
-    ^podman restart $container_name | complete
-}
-
-def podman-attach [container_name: string]: nothing -> nothing {
-    log info $"Starting session in container: ($container_name)"
-    ^podman exec "--tty" "--interactive" $container_name "/usr/local/bin/start.nu"
 }

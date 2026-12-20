@@ -11,7 +11,7 @@ use git
 use version
 use session
 
-const AGENTONAUT_VERSION = "0.39.25"
+const AGENTONAUT_VERSION = "0.39.26"
 
 # Initialize configuration (singleton - loads once)
 cfg init "agentonaut"
@@ -26,19 +26,27 @@ cfg init "agentonaut"
 # List active pods and containers for a quick overview
 def "main container ps" []: nothing -> nothing {
     log info "Podman pods:"
-    let pods = (^podman pod ps | complete)
-    if $pods.exit_code != 0 { 
-        log error $"Failed to list pods: ($pods.stderr)" 
-    } else { 
-        $pods.stdout | print 
+    try {
+        let pods = (podman pod ps)
+        if ($pods | is-empty) {
+            log info "No pods found."
+        } else {
+            $pods | table | print --raw
+        }
+    } catch {|err|
+        log error $err.msg
     }
 
     log info "Podman containers:"
-    let containers = (^podman ps | complete)
-    if $containers.exit_code != 0 { 
-        log error $"Failed to list containers: ($containers.stderr)" 
-    } else { 
-        $containers.stdout | print 
+    try {
+        let containers = (podman container ps)
+        if ($containers | is-empty) {
+            log info "No containers found."
+        } else {
+            $containers | table | print --raw
+        }
+    } catch {|err|
+        log error $err.msg
     }
 }
 
@@ -51,20 +59,24 @@ def "main container stop" [
     let is_pod = (podman pod exists $name)
 
     if $is_pod {
+        log info $"Stopping pod: ($name)"
         podman pod stop $name
+        log info $"Pod stopped: ($name)"
     } else {
-        podman stop $name
+        log info $"Stopping container: ($name)"
+        podman container stop $name
+        log info $"Container stopped: ($name)"
     }
 }
 
 # List all pods
 @example "agentonaut pod ps" { agentonaut pod ps }
-def "main pod ps" []: nothing -> string {
+def "main pod ps" []: nothing -> table<id: string, name: string, status: string, created: datetime, containers: int> {
     log info "Podman pods:"
-    let result = (podman pod ps)
+    let result = (podman pod ps --prefix $env.agentonaut.cfg.agentonaut.podman.pod_prefix)
     if ($result | is-empty) {
         log warning "No pods found."
-        return ""
+        return []
     }
     $result
 }
@@ -74,7 +86,9 @@ def "main pod ps" []: nothing -> string {
 def "main pod stop" [
     pod_name: string  # Pod name
 ]: nothing -> nothing {
+    log info $"Stopping pod: ($pod_name)"
     podman pod stop $pod_name
+    log info $"Pod stopped: ($pod_name)"
 }
 
 # Remove a pod (stops and removes all containers first)
@@ -94,6 +108,7 @@ def "main pod rm" [
     # Remove the pod
     try {
         podman pod rm $pod_name
+        log info $"Pod removed: ($pod_name)"
     } catch {|err|
         log error $err.msg
     }
@@ -362,16 +377,12 @@ def "main docs index" [
     }
 
     log info $"Indexing: ($doc.library_name) from ($doc.mcp_url)"
-    let exec_args = [
-        "exec" "--workdir" "/app" $container_name
-        "node" "--enable-source-maps" "dist/index.js"
-        "scrape" $doc.library_name $doc.mcp_url
-    ]
-    let result = (^podman ...$exec_args | complete)
-    if $result.exit_code != 0 {
-        log error $"Failed to index ($doc.library_name): ($result.stderr | str trim)"
-    } else {
+    try {
+        let cmd = ["node" "--enable-source-maps" "dist/index.js" "scrape" $doc.library_name $doc.mcp_url]
+        podman exec $container_name --workdir "/app" ...$cmd | ignore
         log info $"Indexed: ($doc.library_name)"
+    } catch {|err|
+        log error $err.msg
     }
 }
 
@@ -418,11 +429,8 @@ def "main docs index status" []: nothing -> nothing {
     let mcp_profile = ($env.agentonaut.cfg.profile | profile get-nested "mcp" "docs-mcp-server")
     let container_name = ($env.agentonaut.cfg | session mcp-container "docs-mcp-server")
 
-    let exec_args = [
-        "exec" "--workdir" "/app" $container_name
-        "node" "--enable-source-maps" "dist/index.js" "list"
-    ]
-    ^podman ...$exec_args
+    let cmd = ["node" "--enable-source-maps" "dist/index.js" "list"]
+    podman exec $container_name --workdir "/app" --stream ...$cmd
     print ""
     print $"docs-mcp-server dashboard: ($mcp_profile | get --optional web_url | default "")"
 }
@@ -430,12 +438,20 @@ def "main docs index status" []: nothing -> nothing {
 
 # Create the container network defined in config
 def "main network create" []: nothing -> nothing {
-    podman network ensure $env.agentonaut.cfg.agentonaut.podman.network
+    let network = $env.agentonaut.cfg.agentonaut.podman.network
+    podman network ensure $network
+    log info $"Network ready: ($network)"
 }
 
 # Remove the container network defined in config
 def "main network remove" []: nothing -> nothing {
-    podman network remove $env.agentonaut.cfg.agentonaut.podman.network
+    let network = $env.agentonaut.cfg.agentonaut.podman.network
+    let removed = (podman network remove $network --ignore-missing)
+    if $removed {
+        log info $"Network removed: ($network)"
+    } else {
+        log info $"Network does not exist: ($network)"
+    }
 }
 
 # Show build status for all container image profiles
@@ -443,27 +459,24 @@ def "main network remove" []: nothing -> nothing {
 def "main image status" []: nothing -> nothing {
     let profiles = ($env.agentonaut.cfg.profile | profile list-by-type "container")
 
-    let images_raw = (^podman images --format "{{.Repository}}:{{.Tag}}|||{{.Size}}|||{{.CreatedSince}}" | complete)
-    if $images_raw.exit_code != 0 {
-        log error $"Failed to list images: ($images_raw.stderr)"
-        return
-    }
-
     let all_images = (
-        $images_raw.stdout
-        | lines
-        | parse "{tag}|||{size}|||{created}"
+        try {
+            podman image list
+        } catch {|err|
+            log error $err.msg
+            return
+        }
     )
 
     let rows = (
         $profiles
         | each {|profile|
-            let matches = ($all_images | where tag == $profile.image_tag)
+            let matches = ($all_images | where image_tag == $profile.image_tag)
             let built = ($matches | is-not-empty)
             {
                 id: $profile.id
                 built: $built
-                size: (if $built { ($matches | first | get size) } else { "" })
+                size: (if $built { ($matches | first | get size) } else { null })
                 created: (if $built { ($matches | first | get created) } else { "" })
                 image_tag: $profile.image_tag
             }
@@ -551,16 +564,20 @@ def "main image build" [
     # --no-cache reruns every step, so RUN steps that resolve "latest" at
     # build time fetch the current release instead of reusing an old layer
     try {
+        log info $"Building: ($image_tag)"
+        if ($base_image_override | is-not-empty) {
+            log info $"Using base image override: ($base_image_override)"
+        }
         (
-            podman build containerfile
+            podman image build
                 $image_tag
                 $containerfile
                 $context
-                $env.agentonaut.cfg.root_path
                 --base-image-override $base_image_override
                 --build-args $build_args
                 --no-cache
         )
+        log info $"Built: ($image_tag)"
 
         log info "Cleaning up after build..."
         main image cleanup dangling
@@ -679,12 +696,11 @@ def "main image remove" [
     let image_tag = ($profile | get image_tag)
     log info $"Removing: ($image_tag)"
 
-    let rmi_args = if $force { ["rmi" "--force" $image_tag] } else { ["rmi" $image_tag] }
-    let result = (^podman ...$rmi_args | complete)
-    if $result.exit_code != 0 {
-        log error $"Failed to remove image: ($result.stderr | str trim)"
-    } else {
+    try {
+        podman image remove $image_tag --force=$force | ignore
         log info "Image removed"
+    } catch {|err|
+        log error $err.msg
     }
     return
 }
@@ -708,14 +724,13 @@ def "main image remove all" [
 
     $profiles | each {|profile|
         log info $"Removing: ($profile.image_tag)"
-        let rmi_args = if $force { ["rmi" "--force" $profile.image_tag] } else { ["rmi" $profile.image_tag] }
-        let result = (^podman ...$rmi_args | complete)
-        if $result.exit_code != 0 {
-            if ($result.stderr | str contains "image not known") {
+        try {
+            let removed = (podman image remove $profile.image_tag --force=$force --ignore-missing)
+            if not $removed {
                 log debug $"($profile.image_tag) not found, skipping"
-            } else {
-                log warning $"Failed to remove ($profile.image_tag): ($result.stderr | str trim)"
             }
+        } catch {|err|
+            log warning $err.msg
         }
     }
 
@@ -742,14 +757,13 @@ def "main image remove by" [
 
     $profiles | each {|p|
         log info $"Removing: ($p.image_tag)"
-        let rmi_args = if $force { ["rmi" "--force" $p.image_tag] } else { ["rmi" $p.image_tag] }
-        let result = (^podman ...$rmi_args | complete)
-        if $result.exit_code != 0 {
-            if ($result.stderr | str contains "image not known") {
+        try {
+            let removed = (podman image remove $p.image_tag --force=$force --ignore-missing)
+            if not $removed {
                 log debug $"($p.image_tag) not found, skipping"
-            } else {
-                log warning $"Failed to remove ($p.image_tag): ($result.stderr | str trim)"
             }
+        } catch {|err|
+            log warning $err.msg
         }
     }
 
@@ -783,21 +797,18 @@ def "main image cleanup dangling" [
 
     log debug $"Scanning for dangling images in ($defined_repos | length) repositories..."
 
-    let images_raw = (^podman images --format "{{.Repository}}:{{.Tag}} {{.ID}} {{.Dangling}}" | complete)
-    if $images_raw.exit_code != 0 {
-        log error $"Failed to list images: ($images_raw.stderr)"
-        return
-    }
-
     let all_images = (
-        $images_raw.stdout
-        | lines
-        | parse "{repo}:{tag} {id} {dangling}"
+        try {
+            podman image list
+        } catch {|err|
+            log error $err.msg
+            return
+        }
     )
 
     let dangling_images = (
         $all_images
-        | where dangling == "true"
+        | where dangling
         | where repo in $defined_repos
     )
 
@@ -817,17 +828,16 @@ def "main image cleanup dangling" [
         let results = (
             $dangling_images
             | each {|img|
-                let result = if $force {
-                    ^podman rmi --force $img.id | complete
-                } else {
-                    ^podman rmi $img.id | complete
-                }
+                let success = (
+                    try {
+                        podman image remove $img.id --force=$force
+                    } catch {|err|
+                        log debug $err.msg
+                        false
+                    }
+                )
 
-                if $result.exit_code != 0 {
-                    log debug $"Could not remove ($img.id): ($result.stderr | str trim)"
-                }
-
-                {id: $img.id, success: ($result.exit_code == 0)}
+                {id: $img.id, success: $success}
             }
         )
 
@@ -1107,7 +1117,7 @@ def "main doctor" []: nothing -> nothing {
 
     let podman_version = (
         try {
-            ^podman --version | str trim | str replace "podman version " ""
+            podman version
         } catch {
             "(not found)"
         }

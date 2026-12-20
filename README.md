@@ -635,7 +635,7 @@ The tested modules are:
 | `mod/profile` | `get-nested`, `list-by-type`, `query` |
 | `mod/cfg` | `init`, `setup`, `unfold`, `extract`, `extract nested` |
 | `mod/git` | `repo-dir`, `clone repo` |
-| `mod/podman` | `build containerfile`, `pod exists`, `pod stop`, `pod rm`, `pod ps` |
+| `mod/podman` | `version`, `kube play`, `exec`, `container ps/stop/restart`, `pod exists/state/start/stop/rm/ps`, `network exists/create/remove/ensure`, `image build/list/remove` |
 | `mod/session` | `launch`, `abort`, `mcp-container` |
 | `mod/version` | `select-latest-tag` |
 
