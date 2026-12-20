@@ -67,17 +67,20 @@ Modules are pure functions, and orchestration is explicit and clear.
 
 ### Environment Variable Overrides
 
-Configuration values can be overridden by environment variables using `script "env override"`.
-The variable name follows the pattern: `APPNAME_SECTION_KEY` (all uppercase, dots replaced by underscores).
+Configuration values can be overridden by environment variables via `cfg load --env-overrides`, which accepts an explicit mapping from environment variable name to dot-notation config path.
 
 **Example:**
 
 ```nushell
 # In bin/agentonaut.nu
-use script
+const ENV_OVERRIDES = {
+    AGENTONAUT_CHAT_BASE_PATH: "chat.base_path"
+    AGENTONAUT_PODMAN_NETWORK: "agentonaut.podman.network"
+}
 
-# This will look for AGENTONAUT_CHAT_BASE_PATH
-script "env override" "agentonaut" "chat.base_path"
+let config = (
+    cfg load "agentonaut" --root-path $PROJECT_ROOT --env-overrides $ENV_OVERRIDES
+)
 ```
 
 To use it from the shell:
@@ -394,14 +397,14 @@ For all command arguments, file paths, and variable assignments, use explicit do
 
 **Correct:**
 ```nushell
-cfg init "agentonaut"
+cfg load "agentonaut"
 let mode = "container"
 git download "upstream"
 ```
 
 **Avoid (Bare Words for Arguments):**
 ```nushell
-cfg init agentonaut
+cfg load agentonaut
 let mode = container
 ```
 

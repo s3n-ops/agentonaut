@@ -559,20 +559,22 @@ One command launches any agent with a matching profile. Switching between Claude
 
 ### Configuration Loading
 
-Nushell has no singleton pattern and no mutable global variables outside of `$env`. To make the parsed configuration available throughout the script, Agentonaut stores it under a dedicated key in `$env` on startup, using `load-env` to inject a named record:
+`mod/cfg` is a flat, stateless module reusable across applications via `app_name`. It stores nothing in `$env` and runs no filesystem I/O until a subcommand calls `load-config`:
 
 ```nushell
-cfg init "agentonaut"   # Loads config.toml into $env.agentonaut.cfg
+cfg load "agentonaut" --root-path $PROJECT_ROOT --env-overrides $ENV_OVERRIDES
 ```
 
-The key matches the application name. This prevents collisions with other tools using the same convention: a tool named `mytool` would load into `$env.mytool`, leaving `$env.agentonaut` untouched. Subcommands access configuration data directly:
+Configuration discovery follows a 4-level precedence chain (`project > user > system > skeleton`), or checks only `--config` when given. After parsing the TOML file into a plain record, `cfg load` applies explicit environment variable overrides (`--env-overrides`) and expands leading `~` and `~/` strings recursively across records, lists, and tables.
+
+Profile queries run directly on the loaded record without a separate profile module:
 
 ```nushell
-$env.agentonaut.cfg.profile   # Profile table
-$env.agentonaut.cfg_idx       # Flattened dot-notation index
+$config | cfg profile get "agent" "claude"
+$config | cfg profile list "container"
 ```
 
-Configuration is loaded and managed exclusively by the main script. Modules under `mod/` do not access `$env.agentonaut` directly. Instead, the main script extracts the relevant data and passes it as parameters. This keeps modules decoupled from the application-specific `$env` key and reusable in other projects. The `cfg` module provides helper functions (`unfold`, `extract`, `extract nested`) for querying and transforming configuration data before passing it to modules.
+Configuration is loaded and managed exclusively by the main script. Modules under `mod/` receive the configuration record or profile data as parameters and stay decoupled from application-specific state.
 
 ### Security Trade-offs
 
@@ -631,9 +633,8 @@ The tested modules are:
 | Module | Tested functions |
 |--------|-----------------|
 | `mod/util` | `sanitize name` |
-| `mod/script` | `clean description`, `get namespaces`, `set-nested-path`, `env override` |
-| `mod/profile` | `get-nested`, `list-by-type`, `query` |
-| `mod/cfg` | `init`, `setup`, `unfold`, `extract`, `extract nested` |
+| `mod/script` | `clean description`, `get namespaces` |
+| `mod/cfg` | `locate`, `load`, `setup`, `profile get`, `profile list` |
 | `mod/git` | `repo-dir`, `clone repo` |
 | `mod/podman` | `version`, `kube play`, `exec`, `container ps/stop/restart`, `pod exists/state/start/stop/rm/ps`, `network exists/create/remove/ensure`, `image build/list/remove` |
 | `mod/session` | `launch`, `abort`, `mcp-container` |
