@@ -374,6 +374,44 @@ def "launch accepts add-workspace as single string and omits agent config mount 
     }
 }
 
+@test
+def "launch merges config add_workspace with cli paths and skips missing config paths" [] {
+    with-temp-dir {|tmp|
+        let stub_dir = ($tmp | path join "bin")
+        let log_file = ($tmp | path join "podman.log")
+        let ws = ($tmp | path join "ws")
+        let from_config = ($tmp | path join "from-config")
+        let from_cli = ($tmp | path join "from-cli")
+        mkdir $stub_dir $ws $from_config $from_cli
+        create-podman-stub $stub_dir
+
+        let cfg = (
+            build-test-cfg $tmp
+            | upsert agentonaut.add_workspace [
+                $from_config
+                ($tmp | path join "missing-from-config")
+                $ws
+            ]
+        )
+
+        with-env {
+            PATH: ($env.PATH | prepend $stub_dir)
+            FAKE_PODMAN_LOG: $log_file
+        } {
+            $cfg | session launch $ws --add-workspace [$from_cli $from_config]
+        }
+
+        let agent_manifest = (open --raw ($cfg.kube.tmp_dir | path join "kube-claude.yaml") | from yaml)
+        let host_paths = (
+            $agent_manifest.spec.volumes
+            | where name starts-with "workspace-additional-"
+            | get hostPath.path
+        )
+
+        assert equal $host_paths [$from_config $from_cli]
+    }
+}
+
 #
 # 3. Shared MCP Pod reuse and restart
 #
