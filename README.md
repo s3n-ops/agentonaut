@@ -630,13 +630,13 @@ The tested modules are:
 
 | Module | Tested functions |
 |--------|-----------------|
-| `mod/util` | `sanitize path`, `sanitize name` |
+| `mod/util` | `sanitize name` |
 | `mod/script` | `clean description`, `get namespaces`, `set-nested-path`, `env override` |
 | `mod/profile` | `get-nested`, `list-by-type`, `query` |
 | `mod/cfg` | `init`, `setup`, `unfold`, `extract`, `extract nested` |
 | `mod/git` | `repo-dir`, `clone repo` |
-| `mod/mcp` | `register` |
 | `mod/podman` | `build containerfile`, `pod exists`, `pod stop`, `pod rm`, `pod ps` |
+| `mod/session` | `launch`, `abort`, `mcp-container` |
 | `mod/version` | `select-latest-tag` |
 
 ### Run all tests

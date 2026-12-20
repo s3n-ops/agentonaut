@@ -27,6 +27,15 @@ jobs:
           git clone --quiet --depth 1 https://github.com/vyadh/nutest.git /tmp/nutest-repo
           cp -r /tmp/nutest-repo/nutest lib/nutest
 
+      - name: Install minijinja-cli
+        run: |
+          curl -fsSLO https://github.com/mitsuhiko/minijinja/releases/latest/download/minijinja-cli-x86_64-unknown-linux-musl.tar.xz
+          curl -fsSLO https://github.com/mitsuhiko/minijinja/releases/latest/download/minijinja-cli-x86_64-unknown-linux-musl.tar.xz.sha256
+          sha256sum -c minijinja-cli-x86_64-unknown-linux-musl.tar.xz.sha256
+          tar -xf minijinja-cli-x86_64-unknown-linux-musl.tar.xz
+          sudo mv minijinja-cli-x86_64-unknown-linux-musl/minijinja-cli /usr/local/bin/minijinja-cli
+          rm -rf minijinja-cli-x86_64-unknown-linux-musl*
+
       - name: Syntax check
         run: nu bin/nu-check-project.nu
 
