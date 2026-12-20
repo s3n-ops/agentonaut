@@ -9,9 +9,9 @@ use podman
 use profile
 use git
 use version
-use mcp
+use session
 
-const AGENTONAUT_VERSION = "0.39.24"
+const AGENTONAUT_VERSION = "0.39.25"
 
 # Initialize configuration (singleton - loads once)
 cfg init "agentonaut"
@@ -339,7 +339,7 @@ def "main docs index" [
         return
     }
 
-    let container_name = (docs-mcp-container-name)
+    let container_name = ($env.agentonaut.cfg | session mcp-container "docs-mcp-server")
 
     let doc = (
         try {
@@ -416,7 +416,7 @@ def "main docs index all" []: nothing -> nothing {
 @example "agentonaut docs index status" { agentonaut docs index status }
 def "main docs index status" []: nothing -> nothing {
     let mcp_profile = ($env.agentonaut.cfg.profile | profile get-nested "mcp" "docs-mcp-server")
-    let container_name = (docs-mcp-container-name)
+    let container_name = ($env.agentonaut.cfg | session mcp-container "docs-mcp-server")
 
     let exec_args = [
         "exec" "--workdir" "/app" $container_name
@@ -897,113 +897,6 @@ def validate-agent [
 }
 
 
-#
-# Pod name for an agent: "<pod_prefix>-<agent>"
-#
-# Each agent gets its own pod so that sessions do not replace one another.
-#
-def pod-name-for [
-    agent: string  # Agent profile id (e.g. claude, antigravity)
-]: nothing -> string {
-    $"($env.agentonaut.cfg.agentonaut.podman.pod_prefix)-($agent)"
-}
-
-
-#
-# Path of the rendered kube YAML for an agent
-#
-# Separate files keep parallel launches from overwriting each other's YAML.
-#
-def kube-tmp-path-for [
-    agent: string  # Agent profile id (e.g. claude, antigravity)
-]: nothing -> string {
-    $env.agentonaut.cfg.kube.tmp_dir | path join $"kube-($agent).yaml"
-}
-
-
-#
-# Full container name of the docs-mcp-server
-#
-# Resolves to the shared pod when the profile is marked shared, otherwise to
-# the sidecar inside the default agent's own pod.
-#
-def docs-mcp-container-name []: nothing -> string {
-    let mcp_profile = ($env.agentonaut.cfg.profile | profile get-nested "mcp" "docs-mcp-server")
-    let is_shared = ($mcp_profile | get --optional shared | default false)
-
-    let pod_name = if $is_shared {
-        $env.agentonaut.cfg.agentonaut.podman.shared_pod_name
-    } else {
-        pod-name-for $env.agentonaut.cfg.agentonaut.default_agent
-    }
-
-    $"($pod_name)-($mcp_profile.container)"
-}
-
-
-#
-# Start the shared MCP pod if it is not already running
-#
-# The pod is long-lived: it survives agent sessions and is reused by every
-# agent, so it is only created when missing and never replaced implicitly.
-#
-def "shared-pod ensure" [
-    shared_mcps: list  # MCP entries with shared = true
-    cfg_data: record   # Rendered template data from launch
-]: nothing -> nothing {
-    let pod_name = $env.agentonaut.cfg.agentonaut.podman.shared_pod_name
-
-    # "exists" is also true for a stopped pod, so check the actual state:
-    # a stopped shared pod must be restarted, otherwise the agent registers
-    # MCP URLs that resolve to a pod serving nothing.
-    if (podman pod exists $pod_name) {
-        let state = (
-            ^podman pod inspect $pod_name --format "{{.State}}" | complete
-        )
-
-        if $state.exit_code == 0 and ($state.stdout | str trim) == "Running" {
-            log info $"Shared MCP pod already running: ($pod_name)"
-            return
-        }
-
-        log info $"Shared MCP pod exists but is not running, starting it: ($pod_name)"
-        let start_result = (^podman pod start $pod_name | complete)
-
-        if $start_result.exit_code != 0 {
-            log error $"Failed to start existing shared MCP pod: ($start_result.stderr | str trim)"
-            error make {msg: $"Failed to start shared MCP pod: ($pod_name)"}
-        }
-
-        log info $"Shared MCP pod started: ($pod_name)"
-        return
-    }
-
-    log info $"Starting shared MCP pod: ($pod_name)"
-
-    let template_path = (
-        $env.agentonaut.cfg.root_path
-        | path join $env.agentonaut.cfg.kube.template_dir $env.agentonaut.cfg.kube.shared_template
-    )
-    let tmp_file_path = ($env.agentonaut.cfg.kube.tmp_dir | path join "kube-shared.yaml")
-
-    podman kube render template $template_path ($cfg_data | merge {mcps: $shared_mcps}) $tmp_file_path
-
-    let play_result = (
-        ^podman kube play
-            --network $env.agentonaut.cfg.agentonaut.podman.network
-            $tmp_file_path
-        | complete
-    )
-
-    if $play_result.exit_code != 0 {
-        log error $"Failed to start shared MCP pod: ($play_result.stderr | str trim)"
-        error make {msg: $"Failed to start shared MCP pod: ($pod_name)"}
-    }
-
-    log info $"Shared MCP pod started: ($pod_name)"
-}
-
-
 # Copy addons (skills, commands, hooks) for an agent to its data directory
 @example "agentonaut agent setup claude" { agentonaut agent setup claude }
 @example "agentonaut agent setup gemini" { agentonaut agent setup gemini }
@@ -1074,59 +967,6 @@ def "main agent setup" [
 }
 
 
-# Normalize --add-workspace value from string/NUON or list into a list
-def parse-add-workspace [raw: any]: nothing -> list<any> {
-    if ($raw | describe | str starts-with "string") {
-        if ($raw | is-empty) { [] } else {
-            try {
-                let parsed = ($raw | from nuon)
-                if ($parsed | describe | str starts-with "list") { $parsed } else { [$raw] }
-            } catch { [$raw] }
-        }
-    } else {
-        $raw
-    }
-}
-
-# Expand and validate additional workspace directories for container mounting
-def resolve-additional-workspaces [dirs: list<any>]: nothing -> list<record> {
-    $dirs | each {|dir|
-        let expanded = ($dir | path expand)
-        if not ($expanded | path exists) {
-            error make {msg: $"Additional workspace does not exist: ($dir)"}
-        }
-        {
-            host_path: $expanded
-            container_path: $"/workspace/($expanded | util sanitize path)"
-        }
-    }
-}
-
-# Build MCP template records from configured MCP and container profiles
-def resolve-mcps-data [profiles: record, mcp_ids: list<string>]: nothing -> list<record> {
-    $mcp_ids | each {|mcp_id|
-        let mcp_data = ($profiles | profile get-nested "mcp" $mcp_id)
-        let container_id = ($mcp_data | get --optional container)
-        let container_data = if ($container_id | is-not-empty) {
-            let container_profile = ($profiles | profile get-nested "container" $container_id)
-            {
-                args: ($container_profile | get --optional container_args | default [])
-                container_name: ($container_profile | get --optional container_name | default $container_id)
-            }
-        } else {
-            {args: [], container_name: $mcp_id}
-        }
-
-        $mcp_data
-        | merge {
-            local_id: $mcp_id
-            container_name: $container_data.container_name
-            args: $container_data.args
-            shared: ($mcp_data | get --optional shared | default false)
-        }
-    }
-}
-
 # Start an AI agent container with the given directory mounted as workspace
 @example "agentonaut launch ~/my-project --agent <agent>" { agentonaut launch ~/my-project --agent <agent> }
 @example "agentonaut launch ~/my-project --agent gemini" { agentonaut launch ~/my-project --agent gemini }
@@ -1143,211 +983,18 @@ def "main launch" [
     --model(-m): string = ""            # Model to use for the agent
     --prompt(-p): string = ""           # Prompt to execute (non-interactive mode)
 ]: nothing -> nothing {
-
-    let add_workspace = (parse-add-workspace $add_workspace)
-
-    let agent = if ($agent | is-empty) {
-        $env.agentonaut.cfg.agentonaut.default_agent
-    } else {
-        $agent
-    }
-
-    validate-agent $agent
-
-    log info $"Using agent: ($agent)"
-
-    let agent_profile = (
-        ($env.agentonaut.cfg.profile | profile get-nested "agent" $agent)
+    (
+        $env.agentonaut.cfg
+        | session launch
+            $workspace_path
+            --name $name
+            --agent $agent
+            --profile $profile
+            --add-workspace $add_workspace
+            --dangerously-skip-permissions=$dangerously_skip_permissions
+            --model $model
+            --prompt $prompt
     )
-
-    let container_profile = (
-        ($env.agentonaut.cfg.profile | profile get-nested "container" $agent_profile.container)
-    )
-
-    let container_name = if ($name | is-empty) {
-        $container_profile
-        | get --optional container_name
-        | default $agent_profile.container
-    } else {
-        $name
-    }
-
-    let agent_home_dir = $container_profile.home_path
-
-    # config_path and mcp_command are optional: agents that keep their entire
-    # state inside data_path_container omit both.
-    let agent_config_path_expanded = (
-        $agent_profile
-        | get --optional config_path
-        | default ""
-        | if ($in | is-empty) { "" } else { $in | path expand }
-    )
-
-    let agent_data = {
-        agent_name: $agent_profile.id
-        agent_data_path_host: ($agent_profile.data_path_host | path expand)
-        agent_config_path: $agent_config_path_expanded
-        agent_mcp_command: ($agent_profile | get --optional mcp_command | default "")
-        agent_data_path_container: $agent_profile.data_path_container
-        agent_workspace_env: "WORKSPACE"
-        agent_config_mount_path: (
-            if ($agent_config_path_expanded | is-not-empty) and ($agent_config_path_expanded | path exists) {
-                $"($agent_home_dir)/.($agent_profile.id).json"
-            } else {
-                ""
-            }
-        )
-    }
-
-    let container_data = {
-        "container_name": $container_name
-        "container_image": ($container_profile | get image_tag)
-    }
-
-    if not ($workspace_path | path exists) {
-        error make {msg: "Workspace path does not exist."}
-    }
-
-    let workspace_path = ($workspace_path | path expand)
-    let workspace_container_path = $"/workspace/($workspace_path | util sanitize path)"
-
-    let workspace_data = {
-        "workspace_path": $workspace_path
-        "workspace_container_path": $workspace_container_path
-    }
-
-    # Validate and process additional workspaces
-    let additional_workspaces = (resolve-additional-workspaces $add_workspace)
-
-    # Determine kube profile ID
-    let profile_id = if ($profile | is-empty) {
-        $env.agentonaut.cfg.kube.default_profile
-    } else {
-        $profile
-    }
-
-    log info $"Using kube profile: ($profile_id)"
-
-    # Fetch kube profile
-    let kube_profile = (
-        ($env.agentonaut.cfg.profile | profile get-nested "kube" $profile_id)
-    )
-
-    let additional_volumes = if ("docs" in $env.agentonaut.cfg) {
-        let docs_base = ($env.agentonaut.cfg.docs.base_dir | path expand)
-        let volumes_base = ($docs_base | path dirname | path join "volumes")
-        {
-            "docs_mcp_server_data_path": ($volumes_base | path join "docs-mcp-server")
-            "offline_documentation_path": $docs_base
-        }
-    } else {
-        {
-            "docs_mcp_server_data_path": ""
-            "offline_documentation_path": ""
-        }
-    }
-
-    # Build MCP data for template
-    let mcps_data = (resolve-mcps-data $env.agentonaut.cfg.profile $kube_profile.mcp_profiles)
-
-    # Shared MCPs live in the long-lived shared pod, local ones are rendered as
-    # sidecars into this agent's pod. Both stay in the list handed to the agent
-    # for registration, since the agent talks to them the same way.
-    let local_mcps = ($mcps_data | where not shared)
-    let shared_mcps = ($mcps_data | where shared)
-
-    # One pod per agent, so several agents can run side by side
-    let pod_name = (pod-name-for $agent_profile.id)
-    let tmp_file_path = (kube-tmp-path-for $agent_profile.id)
-
-    # Merge all data for template
-    let cfg_data = (
-        $env.agentonaut.cfg_idx
-        | cfg extract --starts-with --output-separator "_"
-            "agentonaut.podman"
-            "kube.default_profile"
-            "kube.template_dir"
-        | merge $agent_data
-        | merge $container_data
-        | merge $workspace_data
-        | merge $additional_volumes
-        | merge {
-            pod_name: $pod_name
-            mcps: $mcps_data
-            local_mcps: $local_mcps
-            shared_mcps: $shared_mcps
-            additional_workspaces: $additional_workspaces
-            agent_skip_permissions: $dangerously_skip_permissions
-            agent_model: $model
-            agent_prompt: $prompt
-        }
-    )
-
-    # Ensure network exists before any pod joins it
-    podman network ensure $env.agentonaut.cfg.agentonaut.podman.network
-
-    # Start the shared MCP pod first, so its DNS name resolves for this agent
-    if ($shared_mcps | is-not-empty) {
-        shared-pod ensure $shared_mcps $cfg_data
-    }
-
-    # Render master pod template
-    log info "Rendering pod YAML..."
-    let master_template_path = ($env.agentonaut.cfg.root_path | path join $env.agentonaut.cfg.kube.template_dir "pod.yaml.j2")
-    podman kube render template $master_template_path $cfg_data $tmp_file_path
-
-    # Execute podman kube play
-    log info $"Starting pod ($pod_name) with podman kube play..."
-    log warning "First start may take several minutes (--userns=keep-id ownership mapping)."
-    let play_result = (
-        ^podman kube play
-            --replace
-            --network $env.agentonaut.cfg.agentonaut.podman.network
-            $tmp_file_path
-        | complete
-    )
-
-    if $play_result.exit_code != 0 {
-        log error $"Failed to start pod: ($play_result.stderr | str trim)"
-        error make {msg: "Failed to start pod with podman kube play"}
-    }
-
-    log info "Pod started, setting up MCPs..."
-
-    let session_err = (
-        try {
-            # Register MCPs in container from config
-            mcp register $cfg_data
-
-            log info "Attaching to container..."
-
-            # Build full container name: pod_name-container_name (deterministic)
-            let full_container_name = $"($pod_name)-($container_name)"
-
-            # Attach to container
-            podman run attach $full_container_name
-            null
-        } catch {|err|
-            $err
-        }
-    )
-
-    # Cleanup after session ends. Only this agent's pod is removed; other agent
-    # pods and the shared MCP pod keep running.
-    log info "Cleaning up pod..."
-
-    try {
-        podman pod stop $pod_name
-        podman pod rm $pod_name
-        log info $"Pod removed: ($pod_name)"
-    } catch {|err|
-        log warning $"Could not remove pod ($pod_name): ($err.msg)"
-    }
-
-    if ($session_err != null) {
-        error make {msg: $session_err.msg}
-    }
-
 }
 
 # Start an agent session stored under chat.base_path/<date> from config.toml
@@ -1374,13 +1021,10 @@ def "main chat" [
 
     # Get agent profile and create chat directory
     let agent_profile = ($env.agentonaut.cfg.profile | profile get-nested "agent" $agent)
-    let agent_profile_expanded = (
-        $env.agentonaut.cfg_idx
-        | cfg extract nested "profile.agent" $agent_profile.id
-    )
     let chat_base = (
         $env.agentonaut.cfg.chat?.base_path?
-        | default $agent_profile_expanded.chat_base_path
+        | default $agent_profile.chat_base_path
+        | path expand
     )
     let today = (date now | format date "%Y-%m-%d")
     let chat_dir = ($chat_base | path join $today)
@@ -1394,9 +1038,16 @@ def "main chat" [
         log info $"Created chat directory: ($chat_dir)"
     }
 
-    let chat_dir_abs = ($chat_dir | path expand)
-
-    main launch $chat_dir_abs --agent $agent --profile $profile --dangerously-skip-permissions=$dangerously_skip_permissions --model $model --prompt $prompt
+    (
+        $env.agentonaut.cfg
+        | session launch
+            $chat_dir
+            --agent $agent
+            --profile $profile
+            --dangerously-skip-permissions=$dangerously_skip_permissions
+            --model $model
+            --prompt $prompt
+    )
 }
 
 
@@ -1411,41 +1062,12 @@ def "main abort" [
     --agent(-a): string = ""  # Agent whose pod to remove (default: agentonaut.default_agent in config)
     --shared(-s)              # Remove the shared MCP pod instead of an agent pod
 ]: nothing -> nothing {
-    if $shared and ($agent | is-not-empty) {
-        error make {
-            msg: "--shared and --agent are mutually exclusive"
-            help: "The shared MCP pod is not tied to an agent. Use either --shared or --agent."
-        }
-    }
-
-    let pod_name = if $shared {
-        $env.agentonaut.cfg.agentonaut.podman.shared_pod_name
-    } else {
-        let agent = if ($agent | is-empty) {
-            $env.agentonaut.cfg.agentonaut.default_agent
-        } else {
-            $agent
-        }
-
-        validate-agent $agent
-        pod-name-for $agent
-    }
-
-    log info $"Stopping pod ($pod_name)..."
-
-    try {
-        podman pod stop $pod_name
-        log info "Pod stopped."
-    } catch {|err|
-        log warning $err.msg
-    }
-
-    try {
-        podman pod rm $pod_name
-        log info "Pod removed."
-    } catch {|err|
-        log warning $err.msg
-    }
+    (
+        $env.agentonaut.cfg
+        | session abort
+            --agent $agent
+            --shared=$shared
+    )
 }
 
 

@@ -1,25 +1,5 @@
 # String and Path Utilities
-const UTIL_MODULE_VERSION = "0.2.6"
-
-# Create a filesystem-safe directory name from an arbitrary path
-# Converts: /workspace/my-path
-# To: workspace-my-path
-#
-# Rules:
-# - Removes leading slash
-# - Keeps only: a-z, A-Z, 0-9, dash (-), underscore (_), dot (.)
-# - Replaces all other characters with dash (-)
-# - Collapses multiple consecutive dashes to single dash
-# - Trims leading/trailing dashes
-#
-# This provides a stable, filesystem-safe alternative to systemd-escape
-# without special escape sequences that can cause issues.
-export def "sanitize path" []: any -> string {
-    str replace --regex '^/' ''
-    | str replace --regex '[^a-zA-Z0-9._-]' '-' --all
-    | str replace --regex '-+' '-' --all
-    | str trim --char '-'
-}
+const UTIL_MODULE_VERSION = "0.2.7"
 
 # Sanitize app name to valid identifier (lowercase alphanumeric and underscores)
 export def "sanitize name" []: any -> string {
