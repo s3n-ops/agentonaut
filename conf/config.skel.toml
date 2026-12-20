@@ -22,6 +22,9 @@
 [agentonaut]
 path = "."
 default_agent = "antigravity"
+# Additional workspaces mounted on every launch, merged with --add-workspace.
+# Missing directories are skipped with a warning.
+# add_workspace = ["~/Documents/offline-documentation"]
 
 # Antigravity CLI (agy) keeps its whole state under ~/.gemini, inherited from
 # the Gemini CLI it replaces. It has no separate config file and no CLI command

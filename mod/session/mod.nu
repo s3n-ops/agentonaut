@@ -3,7 +3,7 @@ use std/log
 use podman
 use cfg
 
-const SESSION_MODULE_VERSION = "0.1.3"
+const SESSION_MODULE_VERSION = "0.1.4"
 
 #
 # Public interface
@@ -45,7 +45,17 @@ export def launch [
         error make {msg: $"Workspace path does not exist: ($workspace_path)"}
     }
 
-    let additional_workspaces = (resolve-additional-workspaces $parsed_add_workspace)
+    # Config defaults come first; missing defaults are skipped, missing CLI paths fail
+    let additional_workspaces = (
+        $cfg.agentonaut
+        | get --optional add_workspace
+        | default []
+        | existing-config-workspaces
+        | append $parsed_add_workspace
+        | resolve-additional-workspaces
+        | where host_path != $workspace_expanded
+        | uniq-by host_path
+    )
 
     let profile_id = if ($profile | is-empty) {
         $cfg.kube.default_profile
@@ -237,9 +247,20 @@ def parse-add-workspace [raw: any]: nothing -> list<any> {
     }
 }
 
+# Keep only existing directories from agentonaut.add_workspace and warn about the rest
+def existing-config-workspaces []: list<string> -> list<string> {
+    $in | where {|dir|
+        let exists = ($dir | path expand | path exists)
+        if not $exists {
+            log warning $"Skipping missing additional workspace from config: ($dir)"
+        }
+        $exists
+    }
+}
+
 # Expand and validate Additional Workspace directories for container mounting
-def resolve-additional-workspaces [dirs: list<any>]: nothing -> list<record> {
-    $dirs | each {|dir|
+def resolve-additional-workspaces []: list<any> -> list<record> {
+    $in | each {|dir|
         let expanded = ($dir | path expand)
         if not ($expanded | path exists) {
             error make {msg: $"Additional workspace does not exist: ($dir)"}
