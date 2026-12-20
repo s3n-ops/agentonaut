@@ -5,9 +5,7 @@
 # instead of the built-in, causing infinite recursion in any function that calls
 # `help <cmd>` internally. Two-word names like "help modify" or "help general" are safe.
 
-use cfg
-
-const SCRIPT_MODULE_VERSION = "0.8.24"
+const SCRIPT_MODULE_VERSION = "0.8.25"
 const HIDDEN_NAMESPACES = ["test"]
 const MAIN_CMD = "main"
 
@@ -155,52 +153,4 @@ export def "help namespace" [namespace: string, app_name: string]: nothing -> no
     [$"(ansi green)Subcommands:(ansi reset)" $subs ""]
     | str join "\n"
     | print --raw
-}
-
-
-# Helper: Set value at nested path in record (recursively)
-export def "set-nested-path" [record: record, path_parts: list<any>, value: any]: any -> any {
-    if ($path_parts | is-empty) {
-        return $value
-    }
-
-    let first_key = ($path_parts | first)
-    let remaining = ($path_parts | skip 1)
-
-    let current_value = ($record | get --optional $first_key | default {})
-
-    if ($remaining | is-empty) {
-        $record | upsert $first_key $value
-    } else {
-        let updated_value = (set-nested-path $current_value $remaining $value)
-        $record | upsert $first_key $updated_value
-    }
-}
-
-# Allow environment variable to override configuration value
-# Usage: env override "myapp" "section.key"
-# Looks for: MYAPP_SECTION_KEY in environment
-# Updates: $env.myapp.cfg.<section>.<key> and rebuilds $env.myapp.cfg_idx
-export def --env "env override" [app_name: string, config_path: string]: any -> nothing {
-    let app_name_upper = ($app_name | str uppercase)
-    let config_path_upper = ($config_path | str uppercase | str replace --all "." "_")
-    let env_var_name = $"($app_name_upper)_($config_path_upper)"
-
-    if not ($env_var_name in $env) { return }
-
-    let env_value = ($env | get --optional $env_var_name)
-    let app_namespace = ($app_name | str lowercase)
-    let current_app = ($env | get --optional $app_namespace | default {})
-    let current_cfg = ($current_app | get --optional cfg | default {})
-    let path_parts = ($config_path | split row ".")
-    let updated_cfg = (set-nested-path $current_cfg $path_parts $env_value)
-    let updated_idx = (cfg unfold $updated_cfg)
-
-    {
-        ($app_namespace): (
-            $current_app
-            | upsert cfg $updated_cfg
-            | upsert cfg_idx $updated_idx
-        )
-    } | load-env
 }

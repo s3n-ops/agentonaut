@@ -1,9 +1,9 @@
 use std/log
 
 use podman
-use profile
+use cfg
 
-const SESSION_MODULE_VERSION = "0.1.2"
+const SESSION_MODULE_VERSION = "0.1.3"
 
 #
 # Public interface
@@ -30,11 +30,10 @@ export def launch [
         $agent
     }
 
-    validate-agent $cfg.profile $resolved_agent
+    let agent_profile = ($cfg | cfg profile get "agent" $resolved_agent)
     log info $"Using agent: ($resolved_agent)"
 
-    let agent_profile = ($cfg.profile | profile get-nested "agent" $resolved_agent)
-    let container_profile = ($cfg.profile | profile get-nested "container" $agent_profile.container)
+    let container_profile = ($cfg | cfg profile get "container" $agent_profile.container)
     let container_name = if ($name | is-empty) {
         $container_profile | get --optional container_name | default $agent_profile.container
     } else {
@@ -55,8 +54,8 @@ export def launch [
     }
 
     log info $"Using kube profile: ($profile_id)"
-    let kube_profile = ($cfg.profile | profile get-nested "kube" $profile_id)
-    let mcps_data = (resolve-mcps-data $cfg.profile $kube_profile.mcp_profiles)
+    let kube_profile = ($cfg | cfg profile get "kube" $profile_id)
+    let mcps_data = (resolve-mcps-data $cfg $kube_profile.mcp_profiles)
 
     let template_data = (
         build-template-data
@@ -150,7 +149,7 @@ export def abort [
             $agent
         }
 
-        validate-agent $cfg.profile $resolved_agent
+        $cfg | cfg profile get "agent" $resolved_agent | ignore
         $"($cfg.agentonaut.podman.pod_prefix)-($resolved_agent)"
     }
 
@@ -177,7 +176,7 @@ export def "mcp-container" [
     --agent: string = ""            # Agent id used when the MCP is a Local MCP (default: cfg.agentonaut.default_agent)
 ]: record -> string {
     let cfg = $in
-    let mcp_profile = ($cfg.profile | profile get-nested "mcp" $mcp_id)
+    let mcp_profile = ($cfg | cfg profile get "mcp" $mcp_id)
     let is_shared = ($mcp_profile | get --optional shared | default false)
 
     let pod_name = if $is_shared {
@@ -189,13 +188,13 @@ export def "mcp-container" [
             $agent
         }
 
-        validate-agent $cfg.profile $resolved_agent
+        $cfg | cfg profile get "agent" $resolved_agent | ignore
         $"($cfg.agentonaut.podman.pod_prefix)-($resolved_agent)"
     }
 
     let container_id = ($mcp_profile | get --optional container | default "")
     let container_name = if ($container_id | is-not-empty) {
-        let container_profile = ($cfg.profile | profile get-nested "container" $container_id)
+        let container_profile = ($cfg | cfg profile get "container" $container_id)
         $container_profile | get --optional container_name | default $container_id
     } else {
         $mcp_id
@@ -214,23 +213,6 @@ def sanitize-path []: string -> string {
     | str replace --regex '[^a-zA-Z0-9._-]' '-' --all
     | str replace --regex '-+' '-' --all
     | str trim --char '-'
-}
-
-# Validate agent id against configured agent profiles
-def validate-agent [
-    profiles: record
-    agent: string
-]: nothing -> nothing {
-    let agent_profiles = ($profiles | profile list-by-type "agent")
-    let available_agents = ($agent_profiles | get id)
-
-    if $agent not-in $available_agents {
-        let agent_list = ($available_agents | str join ", ")
-        error make {
-            msg: $"Invalid agent: ($agent)"
-            help: $"Valid agents: ($agent_list)"
-        }
-    }
 }
 
 # Normalize --add-workspace value from string, NUON list string, or list into a list
@@ -271,14 +253,14 @@ def resolve-additional-workspaces [dirs: list<any>]: nothing -> list<record> {
 
 # Build MCP template records from configured MCP and container profiles
 def resolve-mcps-data [
-    profiles: record
+    cfg: record
     mcp_ids: list<string>
 ]: nothing -> list<record> {
     $mcp_ids | each {|mcp_id|
-        let mcp_data = ($profiles | profile get-nested "mcp" $mcp_id)
+        let mcp_data = ($cfg | cfg profile get "mcp" $mcp_id)
         let container_id = ($mcp_data | get --optional container | default "")
         let container_data = if ($container_id | is-not-empty) {
-            let container_profile = ($profiles | profile get-nested "container" $container_id)
+            let container_profile = ($cfg | cfg profile get "container" $container_id)
             {
                 args: ($container_profile | get --optional container_args | default [])
                 container_name: ($container_profile | get --optional container_name | default $container_id)
