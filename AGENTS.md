@@ -89,6 +89,22 @@ AGENTONAUT_CHAT_BASE_PATH="/tmp/chat" agentonaut chat
 
 When running the main script or tests manually, you must include the `mod` directory via `nu --include-path`. Otherwise, the internal modules will not be found. The generated wrapper script handles this automatically using `exec nu --include-path <project_root>/mod ...`.
 
+## Nushell Idiomatic Architecture Conventions
+
+> **Freshness notice:** Verified against **Nushell 0.117.0** and **nu-lint 1.0.0** on **2026-12-19**.
+> Nushell evolves rapidly. If the installed `nu --version` is newer than 0.117.0, or if this note is older than 3 months, verify these rules against the local offline documentation (`~/Documents/offline-documentation/nushell/book/` and `~/Documents/offline-documentation/nushell-scripts/modules/`) before applying them, and update this section.
+
+- **Flat modules (Nushell 0.114+):** Prefer flat `mod/<name>/mod.nu` files with space-separated subcommands over `export module` submodules, so `use <name>` exposes the full interface cleanly. Add a module doc comment followed by a blank line at the top of each module for `help <name>`.
+- **Structured data over formatted text:** Read-only commands return structured data (`table`, `record`, `list`) and leave rendering to Nushell. Keep `table | print --raw` out of data modules.
+- **Pipeline-first interfaces:** Pass primary input data through the pipeline (`$in`) with explicit input/output type signatures (`record -> ...`, `nothing -> table<...>`). Avoid global mutable state in `$env` and top-level side effects before `main`.
+- **Idiomatic parameter shapes and flags:**
+  - Use `path` and `directory` instead of `string` for filesystem arguments.
+  - Use `oneof<...>` instead of `any` when multiple types are valid.
+  - Prefer optional flags without `= ""` sentinels (`null` when omitted) so `--flag=$val` forwards cleanly. Check `$flag != null` before use to satisfy `nu-lint`'s `check_typed_flag_before_use` rule.
+  - Keep public commands to at most 2 positional parameters; turn additional inputs into flags.
+- **Errors instead of C-style exit codes:** Never return `0`/`1` integers from `main` subcommands to signal failure. Use `error make --unspanned` for user-facing runtime errors (no internal source spans), and re-raise caught errors via `$err.raw` to preserve `help`, `code`, and `inner` details.
+- **Known `nu-lint 1.0.0` parser limits:** Avoid `try ... finally` and `export type` until `nu-lint` supports them without `nu_parse_error`. Always verify new Nushell syntax with both `nu-check` and `nu-lint`.
+
 ## Code Comments
 
 ### Code Headings
